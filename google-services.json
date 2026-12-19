@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "633220286681",
+    "project_id": "simple-man-fashion-pos",
+    "storage_bucket": "simple-man-fashion-pos.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:633220286681:android:740355c3a9a89dbba416c8",
+        "android_client_info": {
+          "package_name": "com.simplemanfashion.pos"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "633220286681-8j21uaa22pv6l2nvhn3qq8k0kmq4k830.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.simplemanfashion.pos",
+            "certificate_hash": "f8da6484df191dbd75f6bfbc83c7a828b49990c5"
+          }
+        },
+        {
+          "client_id": "633220286681-i5n46luar2a3sski4lpvq7ru3s7cidqg.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBgY5aCw-Vb08bZy4VUPYv2DpkQI_jNTy0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "633220286681-i5n46luar2a3sski4lpvq7ru3s7cidqg.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
