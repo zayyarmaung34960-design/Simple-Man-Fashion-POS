@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -18,7 +20,7 @@ import { auth, db, googleProvider, buildInternalEmail } from '../firebase/fireba
 import { FOUNDER_EMAIL, ROLES } from '../config/constants.js';
 
 const AuthContext = createContext(null);
-const WEB_APP_URL = 'https://zayyarmaung34960-design.github.io/Simple-Man-Fashion-POS/';
+const NativeGoogleAuth = registerPlugin('NativeGoogleAuth');
 
 export function AuthProvider({ children }) {
   const [firebaseUser, setFirebaseUser] = useState(null);
@@ -207,19 +209,24 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
+  // Google Sign-In directly inside Android App (never opens Chrome) & Web/iPhone Safari
   const loginWithGoogle = async () => {
     setAuthError('');
-    if (Capacitor.isNativePlatform()) {
-      window.open(WEB_APP_URL, '_blank');
-      setAuthError('Google Login (Founder / Google Owner) အတွက် Chrome Browser Web Link တွင် ဝင်ရောက်ပေးပါ။ ဆိုင်ပိုင်ရှင်နှင့် ဝန်ထမ်းများသည် ဤ App ထဲတွင် ID / Password ဖြင့် တိုက်ရိုက်ဝင်နိုင်ပါသည်။');
-      return;
-    }
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (Capacitor.isNativePlatform()) {
+        const res = await NativeGoogleAuth.signIn();
+        if (!res?.idToken) {
+          throw new Error('Google ID Token မရရှိပါ။ SHA-1 ကို Firebase Console ထဲ ထည့်ပေးပါ။');
+        }
+        const credential = GoogleAuthProvider.credential(res.idToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
     } catch (err) {
       console.error('Google sign in error:', err);
       const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
+      if (code === 'auth/popup-closed-by-user' || code === '12501' || code === 'CANCELLED') {
         setAuthError('Google ဝင်ရောက်ခြင်းကို ပိတ်လိုက်ပါသည်။');
       } else if (code === 'auth/unauthorized-domain') {
         setAuthError('ဤ Website Domain ကို Firebase Authorized Domains ထဲ ထည့်ပေးရန် လိုအပ်ပါသည်။');
@@ -253,6 +260,9 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     try {
+      if (Capacitor.isNativePlatform()) {
+        await NativeGoogleAuth.signOut().catch(() => {});
+      }
       await signOut(auth);
     } catch (err) {
       console.error('Sign out error:', err);
