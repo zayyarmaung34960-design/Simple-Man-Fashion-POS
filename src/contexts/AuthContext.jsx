@@ -1,10 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import {
-  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -21,6 +18,7 @@ import { auth, db, googleProvider, buildInternalEmail } from '../firebase/fireba
 import { FOUNDER_EMAIL, ROLES } from '../config/constants.js';
 
 const AuthContext = createContext(null);
+const WEB_APP_URL = 'https://zayyarmaung34960-design.github.io/Simple-Man-Fashion-POS/';
 
 export function AuthProvider({ children }) {
   const [firebaseUser, setFirebaseUser] = useState(null);
@@ -36,7 +34,6 @@ export function AuthProvider({ children }) {
   const [authError, setAuthError] = useState('');
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
 
-  // Track online/offline state for Offline-First POS badge
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
@@ -48,7 +45,6 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  // Listen to Firebase Auth state & resolve Unified Profile
   useEffect(() => {
     let unsubProfile = null;
     let unsubShop = null;
@@ -75,7 +71,6 @@ export function AuthProvider({ children }) {
       setFirebaseUser(fbUser);
       setLoading(true);
 
-      // Subscribe to global founder contact info
       unsubGlobal = onSnapshot(
         doc(db, 'system_config', 'global'),
         (snap) => {
@@ -88,7 +83,6 @@ export function AuthProvider({ children }) {
 
       const emailLower = (fbUser.email || '').toLowerCase();
 
-      // 1. Master Founder auto-profile (Google Login Only)
       if (emailLower === FOUNDER_EMAIL.toLowerCase() && fbUser.emailVerified) {
         const founderRef = doc(db, 'users', fbUser.uid);
         try {
@@ -125,7 +119,6 @@ export function AuthProvider({ children }) {
         return;
       }
 
-      // 2. Check existing users/{uid}; if missing and Google verified, check owner_invites/{emailLower}
       try {
         const userRef = doc(db, 'users', fbUser.uid);
         let userSnap = await getDoc(userRef);
@@ -164,7 +157,6 @@ export function AuthProvider({ children }) {
           return;
         }
 
-        // Subscribe live to user profile
         unsubProfile = onSnapshot(
           userRef,
           (snap) => {
@@ -176,7 +168,6 @@ export function AuthProvider({ children }) {
             const pData = { uid: fbUser.uid, ...snap.data() };
             setUserProfile(pData);
 
-            // Subscribe live to user's shop
             if (pData.shopId && !unsubShop) {
               unsubShop = onSnapshot(
                 doc(db, 'shops', pData.shopId),
@@ -216,21 +207,15 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  // Google Sign-In (Works on both Android Native Capacitor APK & Web/iPhone Safari)
   const loginWithGoogle = async () => {
     setAuthError('');
+    if (Capacitor.isNativePlatform()) {
+      window.open(WEB_APP_URL, '_blank');
+      setAuthError('Google Login (Founder / Google Owner) အတွက် Chrome Browser Web Link တွင် ဝင်ရောက်ပေးပါ။ ဆိုင်ပိုင်ရှင်နှင့် ဝန်ထမ်းများသည် ဤ App ထဲတွင် ID / Password ဖြင့် တိုက်ရိုက်ဝင်နိုင်ပါသည်။');
+      return;
+    }
     try {
-      if (Capacitor.isNativePlatform()) {
-        const result = await FirebaseAuthentication.signInWithGoogle();
-        const idToken = result?.credential?.idToken;
-        if (!idToken) {
-          throw new Error('Google ID Token မရရှိပါ။ SHA-1 နှင့် google-services.json ကို စစ်ဆေးပါ။');
-        }
-        const credential = GoogleAuthProvider.credential(idToken);
-        await signInWithCredential(auth, credential);
-      } else {
-        await signInWithPopup(auth, googleProvider);
-      }
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
       console.error('Google sign in error:', err);
       const code = err?.code || '';
@@ -245,7 +230,6 @@ export function AuthProvider({ children }) {
     }
   };
 
-  // ID + Password Login (Owner / Operator / Cashier)
   const loginWithIdPassword = async (shopCode, loginId, password) => {
     setAuthError('');
     try {
@@ -269,16 +253,12 @@ export function AuthProvider({ children }) {
 
   const logout = async () => {
     try {
-      if (Capacitor.isNativePlatform()) {
-        await FirebaseAuthentication.signOut().catch(() => {});
-      }
       await signOut(auth);
     } catch (err) {
       console.error('Sign out error:', err);
     }
   };
 
-  // Compute lock status (Expired / Suspended / Deleted / Disabled User)
   const lockState = useMemo(() => {
     if (!userProfile) return { locked: false, reason: '' };
     if (userProfile.role === ROLES.FOUNDER) return { locked: false, reason: '' };
