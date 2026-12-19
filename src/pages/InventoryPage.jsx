@@ -479,7 +479,7 @@ export default function InventoryPage() {
           <div className="bg-white rounded-2xl max-w-2xl w-full p-5 shadow-2xl my-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-bold text-navy-900">
-                {editingProd ? 'ပစ္စည်း ပြင်ဆင်ရန်' : 'Men's Fashion ပစ္စည်းအသစ် ထည့်ရန်'}
+                {editingProd ? 'ပစ္စည်း ပြင်ဆင်ရန်' : 'Mens Fashion ပစ္စည်းအသစ် ထည့်ရန်'}
               </h3>
               <button onClick={() => setModalOpen(false)} className="p-1 text-slate-400">
                 <X className="w-5 h-5" />
