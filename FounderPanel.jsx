@@ -1,0 +1,641 @@
+import React, { useEffect, useState } from 'react';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  Crown,
+  Plus,
+  RefreshCw,
+  Ban,
+  CheckCircle,
+  Trash2,
+  Phone,
+  LogOut,
+  Store,
+  Calendar,
+  Save,
+  X,
+} from 'lucide-react';
+import { db, buildInternalEmail, createAccountWithSecondaryAuth } from '../firebase/firebase.js';
+import { useAuth } from '../contexts/AuthContext.jsx';
+import { formatDateShort, hashPin } from '../utils/formatters.js';
+
+export default function FounderPanel() {
+  const { userProfile, globalConfig, logout } = useAuth();
+  const [shops, setShops] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showCreate, setShowCreate] = useState(false);
+  const [showConfig, setShowConfig] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  // Create shop form
+  const [shopName, setShopName] = useState('');
+  const [shopCode, setShopCode] = useState('');
+  const [ownerName, setOwnerName] = useState('');
+  const [ownerPhone, setOwnerPhone] = useState('');
+  const [ownerAuthType, setOwnerAuthType] = useState('id'); // 'id' | 'google'
+  const [ownerLoginId, setOwnerLoginId] = useState('owner');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [ownerGoogleEmail, setOwnerGoogleEmail] = useState('');
+  const [planType, setPlanType] = useState('monthly');
+  const [durationDays, setDurationDays] = useState(30);
+
+  // Global config form
+  const [cfgName, setCfgName] = useState(globalConfig.founderName || '');
+  const [cfgPhone, setCfgPhone] = useState(globalConfig.founderPhone || '');
+  const [cfgViber, setCfgViber] = useState(globalConfig.founderViber || '');
+
+  useEffect(() => {
+    setCfgName(globalConfig.founderName || '');
+    setCfgPhone(globalConfig.founderPhone || '');
+    setCfgViber(globalConfig.founderViber || '');
+  }, [globalConfig]);
+
+  useEffect(() => {
+    const q = query(collection(db, 'shops'), orderBy('createdAt', 'desc'));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setShops(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setLoading(false);
+      },
+      (err) => {
+        console.error('Shops load error:', err);
+        setError('ဆိုင်စာရင်း ဖတ်ယူရာတွင် အမှားဖြစ်ပွားပါသည်။');
+        setLoading(false);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const flash = (msg) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(''), 4000);
+  };
+
+  const handleSaveGlobalConfig = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await setDoc(
+        doc(db, 'system_config', 'global'),
+        {
+          founderName: cfgName.trim(),
+          founderPhone: cfgPhone.trim(),
+          founderViber: cfgViber.trim(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setShowConfig(false);
+      flash('Founder ဆက်သွယ်ရန် အချက်အလက် သိမ်းဆည်းပြီးပါပြီ။');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateShop = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const cleanCode = shopCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (cleanCode.length < 3) {
+        throw new Error('Shop Code သည် အင်္ဂလိပ်အက္ခရာ/ဂဏန်း အနည်းဆုံး ၃ လုံး ရှိရမည် (ဥပမာ MF001)။');
+      }
+
+      const duplicateCode = shops.find((s) => !s.isDeleted && s.shopCode === cleanCode);
+      if (duplicateCode) {
+        throw new Error(`Shop Code "${cleanCode}" ရှိပြီးသား ဖြစ်နေပါသည်။ အခြားကုဒ် ရွေးပါ။`);
+      }
+
+      const shopRef = doc(collection(db, 'shops'));
+      const shopId = shopRef.id;
+      const expiry = new Date(Date.now() + Number(durationDays || 30) * 86400 * 1000);
+      const defaultPinHash = await hashPin('1234');
+
+      let ownerUid = null;
+      let ownerEmail = '';
+
+      if (ownerAuthType === 'id') {
+        ownerEmail = buildInternalEmail(ownerLoginId, cleanCode);
+        const created = await createAccountWithSecondaryAuth(ownerEmail, ownerPassword);
+        ownerUid = created.uid;
+
+        await setDoc(doc(db, 'users', ownerUid), {
+          uid: ownerUid,
+          role: 'owner',
+          shopId,
+          shopCode: cleanCode,
+          loginId: ownerLoginId.trim().toLowerCase(),
+          email: ownerEmail,
+          displayName: ownerName.trim() || shopName.trim(),
+          status: 'active',
+          isDeleted: false,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        ownerEmail = ownerGoogleEmail.trim().toLowerCase();
+        if (!ownerEmail.includes('@')) {
+          throw new Error('Google Gmail လိပ်စာ အမှန်ထည့်ပါ။');
+        }
+        await setDoc(doc(db, 'owner_invites', ownerEmail), {
+          shopId,
+          shopCode: cleanCode,
+          ownerName: ownerName.trim() || shopName.trim(),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          claimedUid: null,
+        });
+      }
+
+      await setDoc(shopRef, {
+        shopName: shopName.trim(),
+        shopCode: cleanCode,
+        phone: ownerPhone.trim(),
+        address: '',
+        ownerName: ownerName.trim() || shopName.trim(),
+        ownerUid,
+        ownerEmail,
+        ownerAuthType,
+        planType,
+        expiryDate: Timestamp.fromDate(expiry),
+        status: 'active',
+        isDeleted: false,
+        securityPinHash: defaultPinHash,
+        attendanceCutoffTime: '09:30',
+        receiptFooter: 'ဝယ်ယူအားပေးမှုအတွက် ကျေးဇူးတင်ပါသည်',
+        createdAt: serverTimestamp(),
+      });
+
+      setShowCreate(false);
+      setShopName('');
+      setShopCode('');
+      setOwnerName('');
+      setOwnerPhone('');
+      setOwnerPassword('');
+      setOwnerGoogleEmail('');
+      flash(`ဆိုင်အသစ် "${shopName.trim()}" (${cleanCode}) ဖန်တီးပြီးပါပြီ။ (မူလ Stock PIN: 1234)`);
+    } catch (err) {
+      console.error('Create shop error:', err);
+      setError(err.message || 'ဆိုင်အသစ် ဖန်တီးရာတွင် အမှားဖြစ်ပွားပါသည်။');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenew = async (shopItem, days, newPlan) => {
+    if (!window.confirm(`${shopItem.shopName} ကို နောက်ထပ် ${days} ရက် သက်တမ်းတိုးမည်လား?`)) return;
+    setBusy(true);
+    try {
+      const currentExpiry = shopItem.expiryDate?.toDate ? shopItem.expiryDate.toDate() : new Date();
+      const baseTime = Math.max(Date.now(), currentExpiry.getTime());
+      const nextExpiry = new Date(baseTime + days * 86400 * 1000);
+      await updateDoc(doc(db, 'shops', shopItem.id), {
+        expiryDate: Timestamp.fromDate(nextExpiry),
+        planType: newPlan,
+        status: 'active',
+        isDeleted: false,
+      });
+      flash(`${shopItem.shopName} သက်တမ်းတိုးပြီးပါပြီ။`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSuspend = async (shopItem) => {
+    const nextStatus = shopItem.status === 'suspended' ? 'active' : 'suspended';
+    const label = nextStatus === 'suspended' ? 'ယာယီပိတ် (Suspend)' : 'ပြန်ဖွင့် (Activate)';
+    if (!window.confirm(`${shopItem.shopName} ကို ${label} ပြုလုပ်မည်လား?`)) return;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'shops', shopItem.id), { status: nextStatus });
+      flash(`${shopItem.shopName} အခြေအနေ ပြောင်းလဲပြီးပါပြီ။`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Simple Confirm-only Owner/Shop Delete (Soft delete + disable)
+  const handleDeleteShop = async (shopItem) => {
+    if (!window.confirm(`"${shopItem.shopName}" (${shopItem.shopCode}) အကောင့်ကို ဖျက်သိမ်းမည်လား?`)) return;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'shops', shopItem.id), {
+        status: 'deleted',
+        isDeleted: true,
+        deletedAt: serverTimestamp(),
+      });
+      if (shopItem.ownerUid) {
+        await updateDoc(doc(db, 'users', shopItem.ownerUid), {
+          status: 'disabled',
+          isDeleted: true,
+        }).catch(() => {});
+      }
+      flash(`${shopItem.shopName} ကို ဖျက်သိမ်းပြီးပါပြီ။`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeShops = shops.filter((s) => !s.isDeleted);
+  const expiredCount = activeShops.filter((s) => {
+    const exp = s.expiryDate?.toDate ? s.expiryDate.toDate() : null;
+    return exp && exp.getTime() < Date.now();
+  }).length;
+
+  return (
+    <div className="min-h-screen bg-slate-100">
+      {/* Top Bar */}
+      <header className="bg-navy-950 text-white px-4 py-4 shadow-md sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sand-500/20 border border-sand-400/50 flex items-center justify-center text-sand-300">
+              <Crown className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="font-bold text-base sm:text-lg leading-tight">Founder Control Panel</h1>
+              <p className="text-xs text-sand-300">Simple Man Fashion POS • {userProfile?.email}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setShowConfig(true)}
+              className="px-3 py-2 rounded-xl bg-navy-800 hover:bg-navy-700 text-xs font-medium flex items-center gap-1.5"
+            >
+              <Phone className="w-4 h-4 text-sand-300" />
+              <span className="hidden sm:inline">Contact Settings</span>
+            </button>
+            <button
+              onClick={logout}
+              className="px-3 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 text-red-200 text-xs font-medium flex items-center gap-1.5"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>ထွက်မည်</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto p-4 space-y-5">
+        {notice && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium">
+            {error}
+          </div>
+        )}
+
+        {/* Stats */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500">စုစုပေါင်း ဆိုင်အရေအတွက်</p>
+            <p className="text-2xl font-bold text-navy-900 mt-1">{activeShops.length}</p>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500">Active ဆိုင်များ</p>
+            <p className="text-2xl font-bold text-emerald-600 mt-1">
+              {activeShops.filter((s) => s.status === 'active').length - expiredCount}
+            </p>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500">သက်တမ်းကုန်ဆိုင်</p>
+            <p className="text-2xl font-bold text-amber-600 mt-1">{expiredCount}</p>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-center justify-center">
+            <button
+              onClick={() => setShowCreate(true)}
+              className="w-full h-full min-h-[52px] rounded-xl bg-navy-900 text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-navy-800"
+            >
+              <Plus className="w-5 h-5" />
+              ဆိုင်အသစ် ဖွင့်မည်
+            </button>
+          </div>
+        </div>
+
+        {/* Shop List */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <h2 className="font-bold text-navy-900 flex items-center gap-2">
+              <Store className="w-5 h-5 text-navy-700" />
+              Men's Fashion ဆိုင်အကောင့်များ
+            </h2>
+            <span className="text-xs text-slate-500">Founder Session မပြုတ်ဘဲ ဖန်တီးနိုင်သည်</span>
+          </div>
+
+          {loading ? (
+            <div className="p-8 text-center text-slate-500 text-sm">ဒေတာ ဖတ်နေပါသည်...</div>
+          ) : activeShops.length === 0 ? (
+            <div className="p-10 text-center text-slate-500 space-y-2">
+              <p className="font-medium">ဆိုင်အကောင့် မရှိသေးပါ။</p>
+              <p className="text-xs">"ဆိုင်အသစ် ဖွင့်မည်" ခလုတ်ကို နှိပ်၍ ပထမဆုံး Men's Fashion ဆိုင်ကို စတင်ဖန်တီးပါ။</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {activeShops.map((s) => {
+                const expDate = s.expiryDate?.toDate ? s.expiryDate.toDate() : null;
+                const isExpired = expDate ? expDate.getTime() < Date.now() : false;
+                const daysLeft = expDate ? Math.ceil((expDate.getTime() - Date.now()) / 86400000) : 0;
+
+                return (
+                  <div key={s.id} className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-navy-900 text-base">{s.shopName}</span>
+                        <span className="px-2 py-0.5 text-xs font-mono font-bold bg-navy-100 text-navy-800 rounded-md">
+                          {s.shopCode}
+                        </span>
+                        {s.status === 'suspended' ? (
+                          <span className="px-2 py-0.5 text-xs font-semibold bg-red-100 text-red-700 rounded-full">
+                            Suspended
+                          </span>
+                        ) : isExpired ? (
+                          <span className="px-2 py-0.5 text-xs font-semibold bg-amber-100 text-amber-800 rounded-full">
+                            သက်တမ်းကုန်
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 text-xs font-semibold bg-emerald-100 text-emerald-700 rounded-full">
+                            Active ({daysLeft} ရက်ကျန်)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600">
+                        ပိုင်ရှင်: <strong>{s.ownerName}</strong> • {s.ownerEmail} {s.phone ? `• ${s.phone}` : ''}
+                      </p>
+                      <p className="text-xs text-slate-500 flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5" />
+                        သက်တမ်းကုန်ရက်: {formatDateShort(s.expiryDate)} ({s.planType === 'yearly' ? '၁ နှစ်စာ' : '၁ လစာ'})
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        disabled={busy}
+                        onClick={() => handleRenew(s, 30, 'monthly')}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> +၁ လ
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => handleRenew(s, 365, 'yearly')}
+                        className="px-3 py-1.5 rounded-lg bg-navy-800 text-white text-xs font-semibold hover:bg-navy-900 flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> +၁ နှစ်
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => handleToggleSuspend(s)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 ${
+                          s.status === 'suspended'
+                            ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
+                            : 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                        }`}
+                      >
+                        {s.status === 'suspended' ? <CheckCircle className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                        {s.status === 'suspended' ? 'ပြန်ဖွင့်' : 'ပိတ်ထား'}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => handleDeleteShop(s)}
+                        className="px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> ဖျက်မည်
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Create Shop Modal */}
+      {showCreate && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl my-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-bold text-navy-900">Men's Fashion ဆိုင်အသစ် ဖန်တီးရန်</h3>
+              <button onClick={() => setShowCreate(false)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateShop} className="space-y-3.5 mt-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">ဆိုင်အမည် *</label>
+                  <input
+                    required
+                    value={shopName}
+                    onChange={(e) => setShopName(e.target.value)}
+                    placeholder="ဥပမာ - Gentlemen Club"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Shop Code (အင်္ဂလိပ်) *</label>
+                  <input
+                    required
+                    value={shopCode}
+                    onChange={(e) => setShopCode(e.target.value.toUpperCase())}
+                    placeholder="ဥပမာ - MF001"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl uppercase font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">ဆိုင်ပိုင်ရှင် အမည် *</label>
+                  <input
+                    required
+                    value={ownerName}
+                    onChange={(e) => setOwnerName(e.target.value)}
+                    placeholder="ဦး..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">ဆိုင်ဖုန်းနံပါတ်</label>
+                  <input
+                    value={ownerPhone}
+                    onChange={(e) => setOwnerPhone(e.target.value)}
+                    placeholder="09-..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              {/* Owner Login Method */}
+              <div className="bg-slate-50 p-3 rounded-xl space-y-3 border border-slate-200">
+                <label className="block text-xs font-bold text-navy-900">ဆိုင်ပိုင်ရှင် ဝင်ရောက်မည့်နည်းလမ်း</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOwnerAuthType('id')}
+                    className={`py-2 rounded-lg text-xs font-semibold border ${
+                      ownerAuthType === 'id' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-300'
+                    }`}
+                  >
+                    ID + Password
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOwnerAuthType('google')}
+                    className={`py-2 rounded-lg text-xs font-semibold border ${
+                      ownerAuthType === 'google' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-300'
+                    }`}
+                  >
+                    Google Email
+                  </button>
+                </div>
+
+                {ownerAuthType === 'id' ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">Owner Login ID *</label>
+                      <input
+                        required
+                        value={ownerLoginId}
+                        onChange={(e) => setOwnerLoginId(e.target.value)}
+                        placeholder="owner1"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">Password (အနည်းဆုံး ၆ လုံး) *</label>
+                      <input
+                        required
+                        minLength={6}
+                        value={ownerPassword}
+                        onChange={(e) => setOwnerPassword(e.target.value)}
+                        placeholder="123456"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Owner Gmail လိပ်စာ *</label>
+                    <input
+                      required
+                      type="email"
+                      value={ownerGoogleEmail}
+                      onChange={(e) => setOwnerGoogleEmail(e.target.value)}
+                      placeholder="shopowner@gmail.com"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Plan အမျိုးအစား</label>
+                  <select
+                    value={planType}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setPlanType(v);
+                      setDurationDays(v === 'yearly' ? 365 : 30);
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                  >
+                    <option value="monthly">Monthly (၁ လစာ)</option>
+                    <option value="yearly">Yearly (၁ နှစ်စာ)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">သက်တမ်း (ရက်ပေါင်း)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={durationDays}
+                    onChange={(e) => setDurationDays(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold"
+                >
+                  ပိတ်မည်
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="flex-1 py-2.5 rounded-xl bg-navy-900 text-white font-semibold hover:bg-navy-800 disabled:opacity-50"
+                >
+                  {busy ? 'ဖန်တီးနေသည်...' : 'ဆိုင်အကောင့် ဖန်တီးမည်'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Global Contact Config Modal */}
+      {showConfig && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-bold text-navy-900">Lock Screen တွင် ပြမည့် Founder ဆက်သွယ်ရန်</h3>
+              <button onClick={() => setShowConfig(false)} className="p-1 text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveGlobalConfig} className="space-y-3 mt-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Founder / Support အမည်</label>
+                <input value={cfgName} onChange={(e) => setCfgName(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">ဖုန်းနံပါတ်</label>
+                <input value={cfgPhone} onChange={(e) => setCfgPhone(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Viber နံပါတ်</label>
+                <input value={cfgViber} onChange={(e) => setCfgViber(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-2.5 rounded-xl bg-navy-900 text-white font-semibold flex items-center justify-center gap-2"
+              >
+                <Save className="w-4 h-4" /> သိမ်းဆည်းမည်
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
