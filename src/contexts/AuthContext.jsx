@@ -17,7 +17,12 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, buildInternalEmail } from '../firebase/firebase.js';
-import { FOUNDER_EMAIL, ROLES } from '../config/constants.js';
+import {
+  DEFAULT_MANAGER_PERMISSIONS,
+  FOUNDER_EMAIL,
+  ROLES,
+  SUPPORT_CONTACT,
+} from '../config/constants.js';
 
 const AuthContext = createContext(null);
 const NativeGoogleAuth = registerPlugin('NativeGoogleAuth');
@@ -27,9 +32,9 @@ export function AuthProvider({ children }) {
   const [userProfile, setUserProfile] = useState(null);
   const [shop, setShop] = useState(null);
   const [globalConfig, setGlobalConfig] = useState({
-    founderName: 'Simple POS Support',
-    founderPhone: '09-453735198',
-    founderViber: '09-453735198',
+    founderName: SUPPORT_CONTACT.name,
+    founderPhone: SUPPORT_CONTACT.phone,
+    founderViber: SUPPORT_CONTACT.viber,
     announcement: '',
   });
   const [loading, setLoading] = useState(true);
@@ -85,6 +90,7 @@ export function AuthProvider({ children }) {
 
       const emailLower = (fbUser.email || '').toLowerCase();
 
+      // 1. Founder (Google Account)
       if (emailLower === FOUNDER_EMAIL.toLowerCase() && fbUser.emailVerified) {
         const founderRef = doc(db, 'users', fbUser.uid);
         try {
@@ -125,11 +131,12 @@ export function AuthProvider({ children }) {
         const userRef = doc(db, 'users', fbUser.uid);
         let userSnap = await getDoc(userRef);
 
+        // 2. Claim Owner Google Invite if first time logging in with Google
         if (!userSnap.exists() && fbUser.emailVerified && emailLower) {
-          const inviteRef = doc(db, 'owner_invites', emailLower);
-          const inviteSnap = await getDoc(inviteRef);
-          if (inviteSnap.exists() && inviteSnap.data().status === 'pending') {
-            const invite = inviteSnap.data();
+          const ownerInviteRef = doc(db, 'owner_invites', emailLower);
+          const ownerInviteSnap = await getDoc(ownerInviteRef);
+          if (ownerInviteSnap.exists() && ownerInviteSnap.data().status === 'pending') {
+            const invite = ownerInviteSnap.data();
             await setDoc(userRef, {
               uid: fbUser.uid,
               role: ROLES.OWNER,
@@ -137,12 +144,50 @@ export function AuthProvider({ children }) {
               shopCode: invite.shopCode || '',
               loginId: emailLower,
               email: emailLower,
+              googleEmail: emailLower,
               displayName: invite.ownerName || fbUser.displayName || 'Shop Owner',
               status: 'active',
               isDeleted: false,
               createdAt: serverTimestamp(),
             });
-            await updateDoc(inviteRef, {
+            await updateDoc(ownerInviteRef, {
+              status: 'claimed',
+              claimedUid: fbUser.uid,
+              claimedAt: serverTimestamp(),
+            });
+            userSnap = await getDoc(userRef);
+          }
+        }
+
+        // 3. Claim Staff (Manager/Cashier) Google Invite — enables Dual Login for Staff!
+        if (!userSnap.exists() && fbUser.emailVerified && emailLower) {
+          const staffInviteRef = doc(db, 'staff_invites', emailLower);
+          const staffInviteSnap = await getDoc(staffInviteRef);
+          if (staffInviteSnap.exists() && staffInviteSnap.data().status === 'pending') {
+            const invite = staffInviteSnap.data();
+            await setDoc(userRef, {
+              uid: fbUser.uid,
+              role: invite.role || ROLES.CASHIER,
+              shopId: invite.shopId,
+              shopCode: invite.shopCode || '',
+              loginId: invite.loginId || emailLower,
+              email: emailLower,
+              googleEmail: emailLower,
+              linkedStaffUid: invite.primaryUid || fbUser.uid,
+              displayName: invite.displayName || fbUser.displayName || 'Staff',
+              paymentAccounts: invite.paymentAccounts || {
+                kpayPhone: '',
+                kpayName: '',
+                wavePhone: '',
+                bankName: '',
+                bankAccountNo: '',
+                bankAccountName: '',
+              },
+              status: 'active',
+              isDeleted: false,
+              createdAt: serverTimestamp(),
+            });
+            await updateDoc(staffInviteRef, {
               status: 'claimed',
               claimedUid: fbUser.uid,
               claimedAt: serverTimestamp(),
@@ -209,7 +254,6 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  // Google Sign-In directly inside Android App (never opens Chrome) & Web/iPhone Safari
   const loginWithGoogle = async () => {
     setAuthError('');
     try {
@@ -293,7 +337,7 @@ export function AuthProvider({ children }) {
       return {
         locked: true,
         title: 'ဆိုင်အကောင့် ဖျက်သိမ်းထားပါသည်',
-        reason: 'ဤဆိုင်အကောင့်ကို စနစ်မှ ပိတ်သိမ်းထားပါသည်။',
+        reason: 'ဤဆိုင်အကောင့်ကို Recycle Bin ထဲသို့ ရွှေ့ထားပါသည်။ ပြန်ဖွင့်ရန် Founder ထံ ဆက်သွယ်ပါ။',
       };
     }
 
@@ -310,12 +354,29 @@ export function AuthProvider({ children }) {
       return {
         locked: true,
         title: 'လစဉ်/နှစ်စဉ် သက်တမ်းကုန်ဆုံးသွားပါပြီ',
-        reason: `သက်တမ်းကုန်ဆုံးရက် (${expiryDate.toLocaleDateString('en-GB')}) ကျော်လွန်သွားပါပြီ။ ဆက်လက်အသုံးပြုရန် Founder ထံ သက်တမ်းတိုးပေးပါ။`,
+        reason: `သက်တမ်းကုန်ဆုံးရက် (${expiryDate.toLocaleDateString('en-GB')}) ကျော်လွန်သွားပါပြီ။ ဆက်လက်အသုံးပြုရန် ဖုန်း/Viber (${globalConfig.founderPhone || SUPPORT_CONTACT.phone}) သို့ ဆက်သွယ်ပါ။`,
       };
     }
 
     return { locked: false, reason: '' };
-  }, [userProfile, shop]);
+  }, [userProfile, shop, globalConfig.founderPhone]);
+
+  // Granular Manager Permissions controlled by Shop Owner
+  const managerPermissions = useMemo(() => {
+    return { ...DEFAULT_MANAGER_PERMISSIONS, ...(shop?.managerPermissions || {}) };
+  }, [shop?.managerPermissions]);
+
+  const isFounder = userProfile?.role === ROLES.FOUNDER;
+  const isOwner = userProfile?.role === ROLES.OWNER;
+  const isOperator = userProfile?.role === ROLES.OPERATOR;
+  const isCashier = userProfile?.role === ROLES.CASHIER;
+  const isManagerOrOwner = isOwner || isOperator;
+
+  const can = (permissionKey) => {
+    if (isOwner || isFounder) return true;
+    if (isOperator) return Boolean(managerPermissions[permissionKey]);
+    return false;
+  };
 
   const value = {
     firebaseUser,
@@ -330,11 +391,13 @@ export function AuthProvider({ children }) {
     loginWithGoogle,
     loginWithIdPassword,
     logout,
-    isFounder: userProfile?.role === ROLES.FOUNDER,
-    isOwner: userProfile?.role === ROLES.OWNER,
-    isOperator: userProfile?.role === ROLES.OPERATOR,
-    isCashier: userProfile?.role === ROLES.CASHIER,
-    isManagerOrOwner: userProfile?.role === ROLES.OWNER || userProfile?.role === ROLES.OPERATOR,
+    isFounder,
+    isOwner,
+    isOperator,
+    isCashier,
+    isManagerOrOwner,
+    managerPermissions,
+    can,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
