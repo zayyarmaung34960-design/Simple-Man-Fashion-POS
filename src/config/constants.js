@@ -1,6 +1,12 @@
 export const FOUNDER_EMAIL = 'zayyarmaung34960@gmail.com';
 export const INTERNAL_EMAIL_DOMAIN = 'simplefashion.app';
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '2.0.0';
+
+export const SUPPORT_CONTACT = {
+  name: 'Simple Man Fashion POS Support',
+  phone: '09-453735198',
+  viber: '09-453735198',
+};
 
 export const ROLES = {
   FOUNDER: 'founder',
@@ -12,9 +18,45 @@ export const ROLES = {
 export const ROLE_LABELS = {
   founder: 'Founder (စနစ်ပိုင်ရှင်)',
   owner: 'Shop Owner (ဆိုင်ပိုင်ရှင်)',
-  operator: 'Operator / Manager (မန်နေဂျာ)',
+  operator: 'Manager / Operator (မန်နေဂျာ)',
   cashier: 'Sales / Cashier (အရောင်းဝန်ထမ်း)',
 };
+
+export const DEFAULT_MANAGER_PERMISSIONS = {
+  canAddEditStock: true,
+  canDeleteStock: false,
+  canViewCostPrice: true,
+  canApproveLeaves: true,
+  canVerifyAttendance: true,
+  canSubmitDailyReport: true,
+  canManageHolidays: true,
+  canRecordExpenses: true,
+  canViewLedger: true,
+  canViewLeaderboard: true,
+};
+
+export const MANAGER_PERMISSION_LABELS = {
+  canAddEditStock: 'ပစ္စည်းအသစ်ထည့် / စတော့ပြင်ခွင့် (PIN ဖြင့်)',
+  canDeleteStock: 'ပစ္စည်းဖျက်ခွင့် (Soft Delete)',
+  canViewCostPrice: 'ပစ္စည်းအရင်းဈေး (Cost Price) ကြည့်ခွင့်',
+  canApproveLeaves: 'ဝန်ထမ်းခွင့် ခွင့်ပြု/ငြင်းပယ်ခွင့်',
+  canVerifyAttendance: 'ဝန်ထမ်းတက်/ဆင်း စိစစ်ပြီး ပိုင်ရှင်ထံတင်ပြခွင့်',
+  canSubmitDailyReport: 'တစ်နေ့တာ အရောင်းစာရင်းချုပ် တင်ပြခွင့်',
+  canManageHolidays: 'ဆိုင်ပိတ်ရက် / ရုံးဖွင့်ရက် သတ်မှတ်ခွင့်',
+  canRecordExpenses: 'အထွေထွေ အသုံးစရိတ် သွင်းခွင့်',
+  canViewLedger: 'Master Ledger & အမြတ်စာရင်း ကြည့်ခွင့်',
+  canViewLeaderboard: 'အရောင်းအကောင်းဆုံး ဝန်ထမ်းစာရင်း ကြည့်ခွင့်',
+};
+
+export const WEEKDAYS = [
+  { id: 0, label: 'တနင်္ဂနွေ (Sun)' },
+  { id: 1, label: 'တနင်္လာ (Mon)' },
+  { id: 2, label: 'အင်္ဂါ (Tue)' },
+  { id: 3, label: 'ဗုဒ္ဓဟူး (Wed)' },
+  { id: 4, label: 'ကြာသပတေး (Thu)' },
+  { id: 5, label: 'သောကြာ (Fri)' },
+  { id: 6, label: 'စနေ (Sat)' },
+];
 
 export const FASHION_CATEGORIES = [
   'Shirts',
