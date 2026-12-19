@@ -11,7 +11,6 @@ if (!fs.existsSync(androidDir)) {
 }
 
 // 1. Read Web Client ID (client_type: 3) from root google-services.json
-//    (Do NOT copy google-services.json into android/app/ to avoid FirebaseInitProvider startup crash)
 let webClientId = '';
 const gsSrc = path.join(rootDir, 'google-services.json');
 if (fs.existsSync(gsSrc)) {
@@ -52,7 +51,7 @@ if (fs.existsSync(stringsPath)) {
   console.log('Updated strings.xml with default_web_client_id');
 }
 
-// 3. Add lightweight official Google Play Services Auth dependency in android/app/build.gradle
+// 3. Add official Google Play Services Auth dependency
 const appGradlePath = path.join(appDir, 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
@@ -66,13 +65,14 @@ if (fs.existsSync(appGradlePath)) {
   }
 }
 
-// 4. Create crash-free NativeGoogleAuth plugin & register in MainActivity.java
+// 4. Generate Main-UI-Thread-safe NativeGoogleAuth plugin & MainActivity.java
 const javaDir = path.join(appDir, 'src', 'main', 'java', 'com', 'simplemanfashion', 'pos');
 fs.mkdirSync(javaDir, { recursive: true });
 
 const googleAuthPluginJava = [
   'package com.simplemanfashion.pos;',
   '',
+  'import android.app.Activity;',
   'import android.content.Intent;',
   'import androidx.activity.result.ActivityResult;',
   'import com.getcapacitor.JSObject;',
@@ -91,12 +91,12 @@ const googleAuthPluginJava = [
   '@CapacitorPlugin(name = "NativeGoogleAuth")',
   'public class GoogleAuthPlugin extends Plugin {',
   '',
-  '    private GoogleSignInClient buildClient(String webClientId) {',
+  '    private GoogleSignInClient buildClient(Activity activity, String webClientId) {',
   '        GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)',
   '            .requestIdToken(webClientId)',
   '            .requestEmail()',
   '            .build();',
-  '        return GoogleSignIn.getClient(getActivity(), gso);',
+  '        return GoogleSignIn.getClient(activity, gso);',
   '    }',
   '',
   '    private String resolveWebClientId(PluginCall call) {',
@@ -117,19 +117,32 @@ const googleAuthPluginJava = [
   '',
   '    @PluginMethod',
   '    public void signIn(PluginCall call) {',
-  '        if (getActivity() == null) {',
-  '            call.reject("Activity unavailable");',
+  '        Activity activity = getActivity();',
+  '        if (activity == null) {',
+  '            call.reject("Activity unavailable", "NO_ACTIVITY");',
   '            return;',
   '        }',
   '        String webClientId = resolveWebClientId(call);',
   '        if (webClientId == null || webClientId.isEmpty()) {',
-  '            call.reject("Web Client ID မတွေ့ပါ။ google-services.json ကို စစ်ဆေးပါ။");',
+  '            call.reject("Web Client ID မတွေ့ပါ။ google-services.json ကို စစ်ဆေးပါ။", "NO_CLIENT_ID");',
   '            return;',
   '        }',
-  '        GoogleSignInClient client = buildClient(webClientId);',
-  '        client.signOut().addOnCompleteListener(getActivity(), task -> {',
-  '            Intent signInIntent = client.getSignInIntent();',
-  '            startActivityForResult(call, signInIntent, "handleSignInResult");',
+  '        activity.runOnUiThread(() -> {',
+  '            try {',
+  '                GoogleSignInClient client = buildClient(activity, webClientId);',
+  '                client.signOut().addOnCompleteListener(task -> {',
+  '                    activity.runOnUiThread(() -> {',
+  '                        try {',
+  '                            Intent signInIntent = client.getSignInIntent();',
+  '                            startActivityForResult(call, signInIntent, "handleSignInResult");',
+  '                        } catch (Exception ex) {',
+  '                            call.reject("Google Sign-In ဖွင့်မရပါ: " + ex.getMessage(), "LAUNCH_ERR");',
+  '                        }',
+  '                    });',
+  '                });',
+  '            } catch (Exception e) {',
+  '                call.reject("Google Sign-In Error: " + e.getMessage(), "INIT_ERR");',
+  '            }',
   '        });',
   '    }',
   '',
@@ -138,7 +151,7 @@ const googleAuthPluginJava = [
   '        if (call == null) return;',
   '        Intent data = result.getData();',
   '        if (data == null) {',
-  '            call.reject("Google ဝင်ရောက်ခြင်းကို ပိတ်လိုက်ပါသည်။", "CANCELLED");',
+  '            call.reject("Google ဝင်ရောက်ခြင်းကို ပိတ်လိုက်ပါသည်။ (resultCode=" + result.getResultCode() + ")", "CANCELLED");',
   '            return;',
   '        }',
   '        Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);',
@@ -160,24 +173,35 @@ const googleAuthPluginJava = [
   '                call.reject("Google ဝင်ရောက်ခြင်းကို ပိတ်လိုက်ပါသည်။", "12501");',
   '            } else if (code == 10) {',
   '                call.reject("SHA-1 Fingerprint မကိုက်ညီပါ (Code 10)။ နောက်ဆုံး Release မှ SHA-1 ကို Firebase Console ထဲ ထည့်ပေးပါ။", "10");',
+  '            } else if (code == 7) {',
+  '                call.reject("အင်တာနက်လိုင်း မကောင်းပါ (Code 7)။ Wi-Fi/VPN စစ်ဆေးပါ။", "7");',
   '            } else {',
   '                call.reject("Google Sign-In Error (Code " + code + "): " + e.getMessage(), String.valueOf(code));',
   '            }',
+  '        } catch (Exception e) {',
+  '            call.reject("Google Sign-In Error: " + e.getMessage(), "UNKNOWN");',
   '        }',
   '    }',
   '',
   '    @PluginMethod',
   '    public void signOut(PluginCall call) {',
-  '        if (getActivity() == null) {',
+  '        Activity activity = getActivity();',
+  '        if (activity == null) {',
   '            call.resolve();',
   '            return;',
   '        }',
   '        String webClientId = resolveWebClientId(call);',
-  '        if (webClientId != null && !webClientId.isEmpty()) {',
-  '            buildClient(webClientId).signOut().addOnCompleteListener(getActivity(), task -> call.resolve());',
-  '        } else {',
-  '            call.resolve();',
-  '        }',
+  '        activity.runOnUiThread(() -> {',
+  '            try {',
+  '                if (webClientId != null && !webClientId.isEmpty()) {',
+  '                    buildClient(activity, webClientId).signOut().addOnCompleteListener(task -> call.resolve());',
+  '                } else {',
+  '                    call.resolve();',
+  '                }',
+  '            } catch (Exception e) {',
+  '                call.resolve();',
+  '            }',
+  '        });',
   '    }',
   '}',
 ].join('\n');
@@ -200,7 +224,7 @@ const mainActivityJava = [
 ].join('\n');
 
 fs.writeFileSync(path.join(javaDir, 'MainActivity.java'), mainActivityJava);
-console.log('Generated GoogleAuthPlugin.java and MainActivity.java');
+console.log('Generated Main-UI-Thread-safe GoogleAuthPlugin.java and MainActivity.java');
 
 // 5. Patch AndroidManifest.xml: adjustResize keyboard fix + Camera & Bluetooth permissions
 const manifestPath = path.join(appDir, 'src', 'main', 'AndroidManifest.xml');
