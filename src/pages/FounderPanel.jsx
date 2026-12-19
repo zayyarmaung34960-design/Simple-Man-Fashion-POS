@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   collection,
+  deleteDoc,
   doc,
   onSnapshot,
   orderBy,
@@ -23,17 +24,23 @@ import {
   Calendar,
   Save,
   X,
+  RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
 import { db, buildInternalEmail, createAccountWithSecondaryAuth } from '../firebase/firebase.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
+import { DEFAULT_MANAGER_PERMISSIONS, SUPPORT_CONTACT } from '../config/constants.js';
 import { formatDateShort, hashPin } from '../utils/formatters.js';
 
 export default function FounderPanel() {
   const { userProfile, globalConfig, logout } = useAuth();
   const [shops, setShops] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [viewTab, setViewTab] = useState('active'); // 'active' | 'recycle'
   const [showCreate, setShowCreate] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
+  const [permDeleteTarget, setPermDeleteTarget] = useState(null);
+  const [permDeleteConfirmText, setPermDeleteConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -43,7 +50,7 @@ export default function FounderPanel() {
   const [shopCode, setShopCode] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
-  const [ownerAuthType, setOwnerAuthType] = useState('id'); // 'id' | 'google'
+  const [ownerAuthType, setOwnerAuthType] = useState('id');
   const [ownerLoginId, setOwnerLoginId] = useState('owner');
   const [ownerPassword, setOwnerPassword] = useState('');
   const [ownerGoogleEmail, setOwnerGoogleEmail] = useState('');
@@ -51,14 +58,14 @@ export default function FounderPanel() {
   const [durationDays, setDurationDays] = useState(30);
 
   // Global config form
-  const [cfgName, setCfgName] = useState(globalConfig.founderName || '');
-  const [cfgPhone, setCfgPhone] = useState(globalConfig.founderPhone || '');
-  const [cfgViber, setCfgViber] = useState(globalConfig.founderViber || '');
+  const [cfgName, setCfgName] = useState(globalConfig.founderName || SUPPORT_CONTACT.name);
+  const [cfgPhone, setCfgPhone] = useState(globalConfig.founderPhone || SUPPORT_CONTACT.phone);
+  const [cfgViber, setCfgViber] = useState(globalConfig.founderViber || SUPPORT_CONTACT.viber);
 
   useEffect(() => {
-    setCfgName(globalConfig.founderName || '');
-    setCfgPhone(globalConfig.founderPhone || '');
-    setCfgViber(globalConfig.founderViber || '');
+    setCfgName(globalConfig.founderName || SUPPORT_CONTACT.name);
+    setCfgPhone(globalConfig.founderPhone || SUPPORT_CONTACT.phone);
+    setCfgViber(globalConfig.founderViber || SUPPORT_CONTACT.viber);
   }, [globalConfig]);
 
   useEffect(() => {
@@ -80,7 +87,7 @@ export default function FounderPanel() {
 
   const flash = (msg) => {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 4000);
+    setTimeout(() => setNotice(''), 4500);
   };
 
   const handleSaveGlobalConfig = async (e) => {
@@ -177,6 +184,12 @@ export default function FounderPanel() {
         isDeleted: false,
         securityPinHash: defaultPinHash,
         attendanceCutoffTime: '09:30',
+        attendanceMode: 'daily', // 'daily' | 'manual'
+        dailyReportMode: 'manual', // 'daily' | 'manual'
+        dailyReportTime: '20:30',
+        weeklyOffDays: [],
+        holidayDates: [],
+        managerPermissions: DEFAULT_MANAGER_PERMISSIONS,
         receiptFooter: 'ဝယ်ယူအားပေးမှုအတွက် ကျေးဇူးတင်ပါသည်',
         createdAt: serverTimestamp(),
       });
@@ -233,9 +246,9 @@ export default function FounderPanel() {
     }
   };
 
-  // Simple Confirm-only Owner/Shop Delete (Soft delete + disable)
-  const handleDeleteShop = async (shopItem) => {
-    if (!window.confirm(`"${shopItem.shopName}" (${shopItem.shopCode}) အကောင့်ကို ဖျက်သိမ်းမည်လား?`)) return;
+  // Soft delete -> Moves shop into Recycle Bin
+  const handleMoveToRecycleBin = async (shopItem) => {
+    if (!window.confirm(`"${shopItem.shopName}" (${shopItem.shopCode}) ကို Recycle Bin ထဲသို့ ရွှေ့မည်လား? (နောက်မှ ပြန်ယူနိုင်သည်)`)) return;
     setBusy(true);
     try {
       await updateDoc(doc(db, 'shops', shopItem.id), {
@@ -249,7 +262,55 @@ export default function FounderPanel() {
           isDeleted: true,
         }).catch(() => {});
       }
-      flash(`${shopItem.shopName} ကို ဖျက်သိမ်းပြီးပါပြီ။`);
+      flash(`"${shopItem.shopName}" ကို Recycle Bin ထဲသို့ ရွှေ့ပြီးပါပြီ။`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Restore shop from Recycle Bin
+  const handleRestoreShop = async (shopItem) => {
+    if (!window.confirm(`"${shopItem.shopName}" (${shopItem.shopCode}) ကို Recycle Bin မှ ပြန်ယူမည်လား?`)) return;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'shops', shopItem.id), {
+        status: 'active',
+        isDeleted: false,
+        deletedAt: null,
+      });
+      if (shopItem.ownerUid) {
+        await updateDoc(doc(db, 'users', shopItem.ownerUid), {
+          status: 'active',
+          isDeleted: false,
+        }).catch(() => {});
+      }
+      flash(`"${shopItem.shopName}" ကို ပြန်လည်ဖွင့်လှစ်ပြီးပါပြီ။`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Permanent Delete (Requires typing shopCode in warning modal)
+  const handlePermanentDelete = async (e) => {
+    e.preventDefault();
+    if (!permDeleteTarget) return;
+    if (permDeleteConfirmText.trim().toUpperCase() !== permDeleteTarget.shopCode) {
+      alert(`အတည်ပြုရန် Shop Code (${permDeleteTarget.shopCode}) ကို အတိအကျ ရိုက်ထည့်ပါ။`);
+      return;
+    }
+    setBusy(true);
+    try {
+      await deleteDoc(doc(db, 'shops', permDeleteTarget.id));
+      if (permDeleteTarget.ownerUid) {
+        await deleteDoc(doc(db, 'users', permDeleteTarget.ownerUid)).catch(() => {});
+      }
+      flash(`"${permDeleteTarget.shopName}" (${permDeleteTarget.shopCode}) ကို စနစ်မှ အပြီးတိုင် ဖျက်သိမ်းပြီးပါပြီ။`);
+      setPermDeleteTarget(null);
+      setPermDeleteConfirmText('');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -258,6 +319,7 @@ export default function FounderPanel() {
   };
 
   const activeShops = shops.filter((s) => !s.isDeleted);
+  const deletedShops = shops.filter((s) => s.isDeleted);
   const expiredCount = activeShops.filter((s) => {
     const exp = s.expiryDate?.toDate ? s.expiryDate.toDate() : null;
     return exp && exp.getTime() < Date.now();
@@ -265,25 +327,24 @@ export default function FounderPanel() {
 
   return (
     <div className="min-h-screen bg-slate-100">
-      {/* Top Bar */}
-      <header className="bg-navy-950 text-white px-4 py-4 shadow-md sticky top-0 z-30">
+      <header className="bg-navy-950 text-white px-4 py-4 shadow-md sticky top-0 z-30 safe-top">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-sand-500/20 border border-sand-400/50 flex items-center justify-center text-sand-300">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-sand-500/20 border border-sand-400/50 flex items-center justify-center text-sand-300 shrink-0">
               <Crown className="w-6 h-6" />
             </div>
-            <div>
-              <h1 className="font-bold text-base sm:text-lg leading-tight">Founder Control Panel</h1>
-              <p className="text-xs text-sand-300">Simple Man Fashion POS • {userProfile?.email}</p>
+            <div className="min-w-0">
+              <h1 className="font-bold text-base sm:text-lg leading-tight truncate">Founder Control Panel</h1>
+              <p className="text-xs text-sand-300 truncate">Simple Man Fashion POS • {userProfile?.email}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => setShowConfig(true)}
               className="px-3 py-2 rounded-xl bg-navy-800 hover:bg-navy-700 text-xs font-medium flex items-center gap-1.5"
             >
               <Phone className="w-4 h-4 text-sand-300" />
-              <span className="hidden sm:inline">Contact Settings</span>
+              <span className="hidden sm:inline">Contact</span>
             </button>
             <button
               onClick={logout}
@@ -296,7 +357,7 @@ export default function FounderPanel() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 space-y-5">
+      <main className="max-w-6xl mx-auto p-4 space-y-4">
         {notice && (
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium">
             {notice}
@@ -311,20 +372,20 @@ export default function FounderPanel() {
         {/* Stats */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
-            <p className="text-xs text-slate-500">စုစုပေါင်း ဆိုင်အရေအတွက်</p>
-            <p className="text-2xl font-bold text-navy-900 mt-1">{activeShops.length}</p>
-          </div>
-          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
             <p className="text-xs text-slate-500">Active ဆိုင်များ</p>
             <p className="text-2xl font-bold text-emerald-600 mt-1">
-              {activeShops.filter((s) => s.status === 'active').length - expiredCount}
+              {Math.max(0, activeShops.filter((s) => s.status === 'active').length - expiredCount)}
             </p>
           </div>
           <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
             <p className="text-xs text-slate-500">သက်တမ်းကုန်ဆိုင်</p>
             <p className="text-2xl font-bold text-amber-600 mt-1">{expiredCount}</p>
           </div>
-          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-center justify-center">
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500">Recycle Bin</p>
+            <p className="text-2xl font-bold text-red-600 mt-1">{deletedShops.length}</p>
+          </div>
+          <div className="bg-white rounded-2xl p-3 border border-slate-200 shadow-sm flex items-center justify-center">
             <button
               onClick={() => setShowCreate(true)}
               className="w-full h-full min-h-[52px] rounded-xl bg-navy-900 text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-navy-800"
@@ -335,110 +396,201 @@ export default function FounderPanel() {
           </div>
         </div>
 
+        {/* Active Shops / Recycle Bin Switcher */}
+        <div className="flex gap-2">
+          <button
+            onClick={() => setViewTab('active')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+              viewTab === 'active' ? 'bg-navy-900 text-white' : 'bg-white text-slate-600 border border-slate-200'
+            }`}
+          >
+            <Store className="w-4 h-4" /> ဆိုင်အကောင့်များ ({activeShops.length})
+          </button>
+          <button
+            onClick={() => setViewTab('recycle')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+              viewTab === 'recycle' ? 'bg-red-600 text-white' : 'bg-white text-red-600 border border-red-200'
+            }`}
+          >
+            <Trash2 className="w-4 h-4" /> Recycle Bin ({deletedShops.length})
+          </button>
+        </div>
+
         {/* Shop List */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="font-bold text-navy-900 flex items-center gap-2">
-              <Store className="w-5 h-5 text-navy-700" />
-              Men's Fashion ဆိုင်အကောင့်များ
-            </h2>
-            <span className="text-xs text-slate-500">Founder Session မပြုတ်ဘဲ ဖန်တီးနိုင်သည်</span>
-          </div>
-
           {loading ? (
             <div className="p-8 text-center text-slate-500 text-sm">ဒေတာ ဖတ်နေပါသည်...</div>
-          ) : activeShops.length === 0 ? (
-            <div className="p-10 text-center text-slate-500 space-y-2">
-              <p className="font-medium">ဆိုင်အကောင့် မရှိသေးပါ။</p>
-              <p className="text-xs">"ဆိုင်အသစ် ဖွင့်မည်" ခလုတ်ကို နှိပ်၍ ပထမဆုံး Men's Fashion ဆိုင်ကို စတင်ဖန်တီးပါ။</p>
-            </div>
+          ) : viewTab === 'active' ? (
+            activeShops.length === 0 ? (
+              <div className="p-10 text-center text-slate-500 space-y-2">
+                <p className="font-medium">ဆိုင်အကောင့် မရှိသေးပါ။</p>
+                <p className="text-xs">"ဆိုင်အသစ် ဖွင့်မည်" ခလုတ်ကို နှိပ်၍ စတင်ဖန်တီးပါ။</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {activeShops.map((s) => {
+                  const expDate = s.expiryDate?.toDate ? s.expiryDate.toDate() : null;
+                  const isExpired = expDate ? expDate.getTime() < Date.now() : false;
+                  const daysLeft = expDate ? Math.ceil((expDate.getTime() - Date.now()) / 86400000) : 0;
+
+                  return (
+                    <div key={s.id} className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-navy-900 text-base">{s.shopName}</span>
+                          <span className="px-2 py-0.5 text-xs font-mono font-bold bg-navy-100 text-navy-800 rounded-md">
+                            {s.shopCode}
+                          </span>
+                          {s.status === 'suspended' ? (
+                            <span className="px-2 py-0.5 text-xs font-semibold bg-red-100 text-red-700 rounded-full">Suspended</span>
+                          ) : isExpired ? (
+                            <span className="px-2 py-0.5 text-xs font-semibold bg-amber-100 text-amber-800 rounded-full">သက်တမ်းကုန်</span>
+                          ) : (
+                            <span className="px-2 py-0.5 text-xs font-semibold bg-emerald-100 text-emerald-700 rounded-full">
+                              Active ({daysLeft} ရက်ကျန်)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          ပိုင်ရှင်: <strong>{s.ownerName}</strong> • {s.ownerEmail} {s.phone ? `• ${s.phone}` : ''}
+                        </p>
+                        <p className="text-xs text-slate-500 flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5" />
+                          သက်တမ်းကုန်ရက်: {formatDateShort(s.expiryDate)} ({s.planType === 'yearly' ? '၁ နှစ်စာ' : '၁ လစာ'})
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          disabled={busy}
+                          onClick={() => handleRenew(s, 30, 'monthly')}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 flex items-center gap-1"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" /> +၁ လ
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => handleRenew(s, 365, 'yearly')}
+                          className="px-3 py-1.5 rounded-lg bg-navy-800 text-white text-xs font-semibold hover:bg-navy-900 flex items-center gap-1"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" /> +၁ နှစ်
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => handleToggleSuspend(s)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 ${
+                            s.status === 'suspended' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {s.status === 'suspended' ? <CheckCircle className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                          {s.status === 'suspended' ? 'ပြန်ဖွင့်' : 'ပိတ်ထား'}
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => handleMoveToRecycleBin(s)}
+                          className="px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-xs font-semibold flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Recycle Bin
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : deletedShops.length === 0 ? (
+            <div className="p-10 text-center text-slate-400 text-sm">Recycle Bin ထဲတွင် ဖျက်ထားသော ဆိုင်မရှိပါ။</div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {activeShops.map((s) => {
-                const expDate = s.expiryDate?.toDate ? s.expiryDate.toDate() : null;
-                const isExpired = expDate ? expDate.getTime() < Date.now() : false;
-                const daysLeft = expDate ? Math.ceil((expDate.getTime() - Date.now()) / 86400000) : 0;
-
-                return (
-                  <div key={s.id} className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/70">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-navy-900 text-base">{s.shopName}</span>
-                        <span className="px-2 py-0.5 text-xs font-mono font-bold bg-navy-100 text-navy-800 rounded-md">
-                          {s.shopCode}
-                        </span>
-                        {s.status === 'suspended' ? (
-                          <span className="px-2 py-0.5 text-xs font-semibold bg-red-100 text-red-700 rounded-full">
-                            Suspended
-                          </span>
-                        ) : isExpired ? (
-                          <span className="px-2 py-0.5 text-xs font-semibold bg-amber-100 text-amber-800 rounded-full">
-                            သက်တမ်းကုန်
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 text-xs font-semibold bg-emerald-100 text-emerald-700 rounded-full">
-                            Active ({daysLeft} ရက်ကျန်)
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-600">
-                        ပိုင်ရှင်: <strong>{s.ownerName}</strong> • {s.ownerEmail} {s.phone ? `• ${s.phone}` : ''}
-                      </p>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5" />
-                        သက်တမ်းကုန်ရက်: {formatDateShort(s.expiryDate)} ({s.planType === 'yearly' ? '၁ နှစ်စာ' : '၁ လစာ'})
-                      </p>
+              {deletedShops.map((s) => (
+                <div key={s.id} className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-red-50/30">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-800">{s.shopName}</span>
+                      <span className="px-2 py-0.5 text-xs font-mono font-bold bg-red-100 text-red-700 rounded-md">{s.shopCode}</span>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        disabled={busy}
-                        onClick={() => handleRenew(s, 30, 'monthly')}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 flex items-center gap-1"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" /> +၁ လ
-                      </button>
-                      <button
-                        disabled={busy}
-                        onClick={() => handleRenew(s, 365, 'yearly')}
-                        className="px-3 py-1.5 rounded-lg bg-navy-800 text-white text-xs font-semibold hover:bg-navy-900 flex items-center gap-1"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" /> +၁ နှစ်
-                      </button>
-                      <button
-                        disabled={busy}
-                        onClick={() => handleToggleSuspend(s)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 ${
-                          s.status === 'suspended'
-                            ? 'bg-blue-100 text-blue-700 hover:bg-blue-200'
-                            : 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-                        }`}
-                      >
-                        {s.status === 'suspended' ? <CheckCircle className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
-                        {s.status === 'suspended' ? 'ပြန်ဖွင့်' : 'ပိတ်ထား'}
-                      </button>
-                      <button
-                        disabled={busy}
-                        onClick={() => handleDeleteShop(s)}
-                        className="px-3 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 text-xs font-semibold flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> ဖျက်မည်
-                      </button>
-                    </div>
+                    <p className="text-xs text-slate-600">
+                      ပိုင်ရှင်: {s.ownerName} • {s.ownerEmail}
+                    </p>
                   </div>
-                );
-              })}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      disabled={busy}
+                      onClick={() => handleRestoreShop(s)}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-emerald-700"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> ပြန်ယူမည် (Restore)
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => { setPermDeleteTarget(s); setPermDeleteConfirmText(''); }}
+                      className="px-3.5 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-red-700"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> အပြီးတိုင်ဖျက်မည်
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>
       </main>
+
+      {/* Permanent Delete Warning Modal */}
+      {permDeleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4 border-2 border-red-200">
+            <div className="flex items-center gap-3 text-red-600">
+              <div className="w-11 h-11 rounded-full bg-red-100 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-bold text-base">သတိပေးချက် — အပြီးတိုင် ဖျက်သိမ်းမည်!</h3>
+                <p className="text-xs text-slate-600">ဖျက်ပြီးပါက ပြန်လည်ရယူနိုင်တော့မည် မဟုတ်ပါ။</p>
+              </div>
+            </div>
+
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-800 leading-relaxed">
+              ဆိုင်အမည်: <strong>{permDeleteTarget.shopName}</strong><br />
+              Shop Code: <strong className="font-mono">{permDeleteTarget.shopCode}</strong><br />
+              သေချာစွာ အပြီးတိုင် ဖျက်လိုပါက အောက်ပါအကွက်တွင် <strong>{permDeleteTarget.shopCode}</strong> ဟု ရိုက်ထည့်ပါ။
+            </div>
+
+            <form onSubmit={handlePermanentDelete} className="space-y-3">
+              <input
+                required
+                value={permDeleteConfirmText}
+                onChange={(e) => setPermDeleteConfirmText(e.target.value.toUpperCase())}
+                placeholder={`Shop Code (${permDeleteTarget.shopCode}) ရိုက်ထည့်ပါ`}
+                className="w-full px-3 py-2.5 border border-red-300 rounded-xl font-mono uppercase text-center font-bold"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPermDeleteTarget(null)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-sm"
+                >
+                  မဖျက်တော့ပါ
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || permDeleteConfirmText.trim().toUpperCase() !== permDeleteTarget.shopCode}
+                  className="flex-1 py-2.5 rounded-xl bg-red-600 text-white font-bold text-sm disabled:opacity-40"
+                >
+                  အပြီးတိုင် ဖျက်မည်
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Create Shop Modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-2xl my-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-navy-900">Men's Fashion ဆိုင်အသစ် ဖန်တီးရန်</h3>
+              <h3 className="font-bold text-navy-900">Men&apos;s Fashion ဆိုင်အသစ် ဖန်တီးရန်</h3>
               <button onClick={() => setShowCreate(false)} className="p-1 text-slate-400 hover:text-slate-700">
                 <X className="w-5 h-5" />
               </button>
@@ -448,68 +600,32 @@ export default function FounderPanel() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">ဆိုင်အမည် *</label>
-                  <input
-                    required
-                    value={shopName}
-                    onChange={(e) => setShopName(e.target.value)}
-                    placeholder="ဥပမာ - Gentlemen Club"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                  />
+                  <input required value={shopName} onChange={(e) => setShopName(e.target.value)} placeholder="ဥပမာ - Gentlemen Club" className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Shop Code (အင်္ဂလိပ်) *</label>
-                  <input
-                    required
-                    value={shopCode}
-                    onChange={(e) => setShopCode(e.target.value.toUpperCase())}
-                    placeholder="ဥပမာ - MF001"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl uppercase font-mono"
-                  />
+                  <input required value={shopCode} onChange={(e) => setShopCode(e.target.value.toUpperCase())} placeholder="ဥပမာ - MF001" className="w-full px-3 py-2 border border-slate-300 rounded-xl uppercase font-mono" />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">ဆိုင်ပိုင်ရှင် အမည် *</label>
-                  <input
-                    required
-                    value={ownerName}
-                    onChange={(e) => setOwnerName(e.target.value)}
-                    placeholder="ဦး..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                  />
+                  <input required value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="ဦး..." className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">ဆိုင်ဖုန်းနံပါတ်</label>
-                  <input
-                    value={ownerPhone}
-                    onChange={(e) => setOwnerPhone(e.target.value)}
-                    placeholder="09-..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                  />
+                  <input value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="09-..." className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
                 </div>
               </div>
 
-              {/* Owner Login Method */}
               <div className="bg-slate-50 p-3 rounded-xl space-y-3 border border-slate-200">
                 <label className="block text-xs font-bold text-navy-900">ဆိုင်ပိုင်ရှင် ဝင်ရောက်မည့်နည်းလမ်း</label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setOwnerAuthType('id')}
-                    className={`py-2 rounded-lg text-xs font-semibold border ${
-                      ownerAuthType === 'id' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-300'
-                    }`}
-                  >
+                  <button type="button" onClick={() => setOwnerAuthType('id')} className={`py-2 rounded-lg text-xs font-semibold border ${ownerAuthType === 'id' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-300'}`}>
                     ID + Password
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setOwnerAuthType('google')}
-                    className={`py-2 rounded-lg text-xs font-semibold border ${
-                      ownerAuthType === 'google' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-300'
-                    }`}
-                  >
+                  <button type="button" onClick={() => setOwnerAuthType('google')} className={`py-2 rounded-lg text-xs font-semibold border ${ownerAuthType === 'google' ? 'bg-navy-900 text-white border-navy-900' : 'bg-white text-slate-600 border-slate-300'}`}>
                     Google Email
                   </button>
                 </div>
@@ -518,37 +634,17 @@ export default function FounderPanel() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">Owner Login ID *</label>
-                      <input
-                        required
-                        value={ownerLoginId}
-                        onChange={(e) => setOwnerLoginId(e.target.value)}
-                        placeholder="owner1"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                      />
+                      <input required value={ownerLoginId} onChange={(e) => setOwnerLoginId(e.target.value)} placeholder="owner1" className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white" />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">Password (အနည်းဆုံး ၆ လုံး) *</label>
-                      <input
-                        required
-                        minLength={6}
-                        value={ownerPassword}
-                        onChange={(e) => setOwnerPassword(e.target.value)}
-                        placeholder="123456"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                      />
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">Password (၆ လုံး+) *</label>
+                      <input required minLength={6} value={ownerPassword} onChange={(e) => setOwnerPassword(e.target.value)} placeholder="123456" className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white" />
                     </div>
                   </div>
                 ) : (
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">Owner Gmail လိပ်စာ *</label>
-                    <input
-                      required
-                      type="email"
-                      value={ownerGoogleEmail}
-                      onChange={(e) => setOwnerGoogleEmail(e.target.value)}
-                      placeholder="shopowner@gmail.com"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                    />
+                    <input required type="email" value={ownerGoogleEmail} onChange={(e) => setOwnerGoogleEmail(e.target.value)} placeholder="shopowner@gmail.com" className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white" />
                   </div>
                 )}
               </div>
@@ -556,44 +652,20 @@ export default function FounderPanel() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">Plan အမျိုးအစား</label>
-                  <select
-                    value={planType}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setPlanType(v);
-                      setDurationDays(v === 'yearly' ? 365 : 30);
-                    }}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                  >
+                  <select value={planType} onChange={(e) => { const v = e.target.value; setPlanType(v); setDurationDays(v === 'yearly' ? 365 : 30); }} className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
                     <option value="monthly">Monthly (၁ လစာ)</option>
                     <option value="yearly">Yearly (၁ နှစ်စာ)</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">သက်တမ်း (ရက်ပေါင်း)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={durationDays}
-                    onChange={(e) => setDurationDays(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                  />
+                  <input type="number" min={1} value={durationDays} onChange={(e) => setDurationDays(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
                 </div>
               </div>
 
               <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreate(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold"
-                >
-                  ပိတ်မည်
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="flex-1 py-2.5 rounded-xl bg-navy-900 text-white font-semibold hover:bg-navy-800 disabled:opacity-50"
-                >
+                <button type="button" onClick={() => setShowCreate(false)} className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold">ပိတ်မည်</button>
+                <button type="submit" disabled={busy} className="flex-1 py-2.5 rounded-xl bg-navy-900 text-white font-semibold hover:bg-navy-800 disabled:opacity-50">
                   {busy ? 'ဖန်တီးနေသည်...' : 'ဆိုင်အကောင့် ဖန်တီးမည်'}
                 </button>
               </div>
@@ -607,10 +679,8 @@ export default function FounderPanel() {
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-navy-900">Lock Screen တွင် ပြမည့် Founder ဆက်သွယ်ရန်</h3>
-              <button onClick={() => setShowConfig(false)} className="p-1 text-slate-400">
-                <X className="w-5 h-5" />
-              </button>
+              <h3 className="font-bold text-navy-900">သက်တမ်းတိုး / ဆက်သွယ်ရန် အချက်အလက်</h3>
+              <button onClick={() => setShowConfig(false)} className="p-1 text-slate-400"><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={handleSaveGlobalConfig} className="space-y-3 mt-4">
               <div>
@@ -625,11 +695,7 @@ export default function FounderPanel() {
                 <label className="block text-xs font-semibold text-slate-600 mb-1">Viber နံပါတ်</label>
                 <input value={cfgViber} onChange={(e) => setCfgViber(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
               </div>
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-2.5 rounded-xl bg-navy-900 text-white font-semibold flex items-center justify-center gap-2"
-              >
+              <button type="submit" disabled={busy} className="w-full py-2.5 rounded-xl bg-navy-900 text-white font-semibold flex items-center justify-center gap-2">
                 <Save className="w-4 h-4" /> သိမ်းဆည်းမည်
               </button>
             </form>

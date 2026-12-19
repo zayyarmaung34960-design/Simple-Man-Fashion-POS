@@ -21,6 +21,9 @@ import {
   User,
   Tag,
   X,
+  PauseCircle,
+  PlayCircle,
+  ScanBarcode,
 } from 'lucide-react';
 import { db } from '../firebase/firebase.js';
 import { useAuth } from '../contexts/AuthContext.jsx';
@@ -33,6 +36,8 @@ import {
   toInt,
 } from '../utils/formatters.js';
 import { printThermalReceipt, shareOrDownloadDigitalSlip } from '../utils/printerUtils.js';
+import { useHardwareBarcodeScanner } from '../utils/scannerUtils.js';
+import { sendShopNotification } from '../utils/notifications.js';
 import BarcodeScannerModal from '../components/BarcodeScannerModal.jsx';
 
 export default function POSPage() {
@@ -42,6 +47,9 @@ export default function POSPage() {
   const [search, setSearch] = useState('');
   const [selectedCat, setSelectedCat] = useState('ALL');
   const [cart, setCart] = useState([]);
+  const [heldBills, setHeldBills] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('smf_held_bills') || '[]'); } catch { return []; }
+  });
   const [bundleDiscount, setBundleDiscount] = useState(0);
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
@@ -58,7 +66,6 @@ export default function POSPage() {
   const [submitting, setSubmitting] = useState(false);
   const [txKey, setTxKey] = useState(() => generateIdempotencyKey('SALE'));
 
-  // Receipt modal
   const [lastSale, setLastSale] = useState(null);
   const [toast, setToast] = useState('');
 
@@ -72,10 +79,7 @@ export default function POSPage() {
       query(collection(db, 'shops', shop.id, 'customers'), where('isDeleted', '!=', true)),
       (snap) => setCustomers(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
     );
-    return () => {
-      unsubP();
-      unsubC();
-    };
+    return () => { unsubP(); unsubC(); };
   }, [shop?.id]);
 
   const showToast = (msg) => {
@@ -83,7 +87,6 @@ export default function POSPage() {
     setTimeout(() => setToast(''), 3000);
   };
 
-  // Auto-fill existing VIP customer when phone matches
   const matchedCustomer = useMemo(() => {
     const clean = customerPhone.trim();
     if (!clean) return null;
@@ -137,12 +140,7 @@ export default function POSPage() {
           nextQty >= toInt(product.wholesaleMinQty);
         const unitPrice = useWholesale ? toInt(product.wholesalePrice) : toInt(product.retailPrice);
         const updated = [...prev];
-        updated[idx] = {
-          ...current,
-          qty: nextQty,
-          unitPrice,
-          priceTier: useWholesale ? 'wholesale' : 'retail',
-        };
+        updated[idx] = { ...current, qty: nextQty, unitPrice, priceTier: useWholesale ? 'wholesale' : 'retail' };
         return updated;
       }
 
@@ -182,11 +180,48 @@ export default function POSPage() {
       const v = (p.variants || []).find((item) => item.barcode === clean || item.sku === clean);
       if (v) {
         addVariantToCart(p, v);
-        showToast(`ထည့်ပြီး: ${p.name} (${v.size}/${v.color})`);
+        showToast(`Scan ထည့်ပြီး: ${p.name} (${v.size}/${v.color})`);
         return;
       }
     }
     showToast(`Barcode "${clean}" ကို စတော့ထဲတွင် ရှာမတွေ့ပါ။`);
+  };
+
+  // Universal External USB/Bluetooth Hardware Barcode Scanner (always listening on POS)
+  useHardwareBarcodeScanner({
+    enabled: !checkoutOpen && !lastSale,
+    onScan: handleBarcodeScanned,
+  });
+
+  // Hold / Park Bill (for customers still trying on clothes)
+  const handleHoldBill = () => {
+    if (cart.length === 0) return;
+    const entry = {
+      id: Date.now(),
+      label: customerName.trim() || customerPhone.trim() || `Bill #${heldBills.length + 1}`,
+      cart,
+      bundleDiscount,
+      customerPhone,
+      customerName,
+    };
+    const next = [entry, ...heldBills].slice(0, 8);
+    setHeldBills(next);
+    localStorage.setItem('smf_held_bills', JSON.stringify(next));
+    setCart([]);
+    setBundleDiscount(0);
+    setCustomerPhone('');
+    setCustomerName('');
+    showToast(`"${entry.label}" ကို ခဏသိမ်းထားပြီးပါပြီ။`);
+  };
+
+  const handleResumeBill = (bill) => {
+    setCart(bill.cart || []);
+    setBundleDiscount(bill.bundleDiscount || 0);
+    setCustomerPhone(bill.customerPhone || '');
+    setCustomerName(bill.customerName || '');
+    const next = heldBills.filter((b) => b.id !== bill.id);
+    setHeldBills(next);
+    localStorage.setItem('smf_held_bills', JSON.stringify(next));
   };
 
   const updateCartQty = (idx, delta) => {
@@ -199,8 +234,7 @@ export default function POSPage() {
         showToast('လက်ကျန်စတော့ မလုံလောက်ပါ။');
         return prev;
       }
-      const useWholesale =
-        item.wholesalePrice > 0 && item.wholesaleMinQty > 0 && nextQty >= item.wholesaleMinQty;
+      const useWholesale = item.wholesalePrice > 0 && item.wholesaleMinQty > 0 && nextQty >= item.wholesaleMinQty;
       const updated = [...prev];
       updated[idx] = {
         ...item,
@@ -264,7 +298,7 @@ export default function POSPage() {
       const invoiceNo = generateInvoiceNo(shop.shopCode);
       const batch = writeBatch(db);
 
-      const payments = [{ method: pay1Method, amount: useSplit ? p1 : totals.grandTotal, refNo: payRef.trim() }];
+      const payments = [{ method: pay1Method, amount: useSplit ? p1 : p1, refNo: payRef.trim() }];
       if (useSplit && p2 > 0) {
         payments.push({ method: pay2Method, amount: Math.max(0, totals.grandTotal - p1), refNo: payRef.trim() });
       }
@@ -283,7 +317,7 @@ export default function POSPage() {
         lineTotal: Math.max(0, i.unitPrice * i.qty - i.itemDiscount),
       }));
 
-      // 1. Update stock per affected product atomically
+      const lowStockAlerts = [];
       const groupedByProduct = {};
       for (const item of cart) {
         if (!groupedByProduct[item.productId]) groupedByProduct[item.productId] = [];
@@ -293,10 +327,15 @@ export default function POSPage() {
       for (const [productId, soldItems] of Object.entries(groupedByProduct)) {
         const prod = products.find((p) => p.id === productId);
         if (!prod) continue;
+        const threshold = toInt(prod.lowStockThreshold || 3);
         const updatedVariants = (prod.variants || []).map((v) => {
           const sold = soldItems.find((s) => s.sku === v.sku);
           if (!sold) return v;
-          return { ...v, stockQty: Math.max(0, toInt(v.stockQty) - toInt(sold.qty)) };
+          const nextQty = Math.max(0, toInt(v.stockQty) - toInt(sold.qty));
+          if (nextQty <= threshold) {
+            lowStockAlerts.push(`${prod.name} (${v.size}/${v.color}) — ${nextQty} ထည်သာကျန်`);
+          }
+          return { ...v, stockQty: nextQty };
         });
         const newTotalStock = updatedVariants.reduce((sum, v) => sum + toInt(v.stockQty), 0);
         batch.update(doc(db, 'shops', shop.id, 'products', productId), {
@@ -306,9 +345,9 @@ export default function POSPage() {
         });
       }
 
-      // 2. Customer CRM upsert if phone entered
       let customerId = matchedCustomer?.id || null;
       const cleanPhone = customerPhone.trim();
+      const finalCustName = customerName.trim() || matchedCustomer?.name || '';
       if (cleanPhone) {
         const prevSpent = matchedCustomer ? toInt(matchedCustomer.totalSpent) : 0;
         const prevVisits = matchedCustomer ? toInt(matchedCustomer.visitCount) : 0;
@@ -324,7 +363,7 @@ export default function POSPage() {
         batch.set(
           custRef,
           {
-            name: (customerName.trim() || matchedCustomer?.name || 'Customer'),
+            name: finalCustName || 'Customer',
             phone: cleanPhone,
             vipLevel,
             totalSpent: nextSpent,
@@ -337,7 +376,6 @@ export default function POSPage() {
         );
       }
 
-      // 3. Sale record using idempotency key (Duplicate Payment Guard)
       const salePayload = {
         invoiceNo,
         items: saleItems,
@@ -348,8 +386,9 @@ export default function POSPage() {
         totalCost: totals.totalCost,
         payments,
         customerId,
+        customerName: finalCustName,
         customerPhone: cleanPhone,
-        cashierUid: userProfile.uid,
+        cashierUid: userProfile.linkedStaffUid || userProfile.uid,
         cashierName: userProfile.displayName || userProfile.loginId,
         status: 'completed',
         isDeleted: false,
@@ -358,8 +397,15 @@ export default function POSPage() {
       };
       batch.set(doc(db, 'shops', shop.id, 'sales', txKey), salePayload);
 
-      // 4. Master Ledger entries (one per payment leg for exact Cash/KPay/Bank reconciliation)
-      payments.forEach((p, idx) => {
+      // Ledger uses exact grandTotal split
+      const ledgerLegs = useSplit
+        ? [
+            { method: pay1Method, amount: p1 },
+            { method: pay2Method, amount: Math.max(0, totals.grandTotal - p1) },
+          ]
+        : [{ method: pay1Method, amount: totals.grandTotal }];
+
+      ledgerLegs.forEach((p, idx) => {
         batch.set(doc(db, 'shops', shop.id, 'ledger_entries', `${txKey}_L${idx}`), {
           date: getTodayStr(),
           type: 'sale',
@@ -374,6 +420,18 @@ export default function POSPage() {
       });
 
       await batch.commit();
+
+      // Send Low Stock Notification to Owner & Manager if triggered
+      if (lowStockAlerts.length > 0) {
+        sendShopNotification({
+          shopId: shop.id,
+          title: 'စတော့နည်းနေပါပြီ (Low Stock Alert)',
+          message: lowStockAlerts.slice(0, 3).join(', '),
+          type: 'stock',
+          targetRole: 'managers',
+          createdByName: userProfile.displayName || 'POS',
+        });
+      }
 
       setLastSale({ id: txKey, ...salePayload, createdAt: new Date() });
       setCart([]);
@@ -399,31 +457,54 @@ export default function POSPage() {
 
       {/* Left: Product Catalog */}
       <div className="lg:col-span-7 xl:col-span-8 space-y-3">
-        {/* Search & Barcode Bar */}
-        <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm flex gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && search.trim()) {
-                  handleBarcodeScanned(search.trim());
-                  setSearch('');
-                }
-              }}
-              placeholder="ပစ္စည်းအမည်၊ Brand၊ Size၊ Barcode ရှာပါ..."
-              className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-navy-700"
-            />
+        {/* Search & Dual Scanner Bar */}
+        <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+              <input
+                data-barcode-input="true"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && search.trim()) {
+                    handleBarcodeScanned(search.trim());
+                    setSearch('');
+                  }
+                }}
+                placeholder="ပစ္စည်းအမည်၊ Brand၊ Size၊ Barcode ရှာ/Scan ဖတ်ပါ..."
+                className="w-full pl-9 pr-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-navy-700"
+              />
+            </div>
+            <button
+              onClick={() => setScannerOpen(true)}
+              className="px-3.5 py-2.5 rounded-xl bg-navy-900 text-white font-semibold text-xs sm:text-sm flex items-center gap-1.5 hover:bg-navy-800 shrink-0"
+            >
+              <Camera className="w-4 h-4 text-sand-300" />
+              <span>Camera Scan</span>
+            </button>
           </div>
-          <button
-            onClick={() => setScannerOpen(true)}
-            className="px-4 py-2.5 rounded-xl bg-navy-900 text-white font-semibold text-sm flex items-center gap-1.5 hover:bg-navy-800 shrink-0"
-          >
-            <Camera className="w-4 h-4 text-sand-300" />
-            <span className="hidden sm:inline">Scan</span>
-          </button>
+          <p className="text-[11px] text-emerald-700 flex items-center gap-1 font-medium">
+            <ScanBarcode className="w-3.5 h-3.5" />
+            USB / Bluetooth External Barcode Scanner ချိတ်ထားပါက တိုက်ရိုက်ပစ်ဖတ်နိုင်ပါသည် (Ready)
+          </p>
         </div>
+
+        {/* Held / Parked Bills */}
+        {heldBills.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <span className="text-[11px] font-bold text-amber-800 whitespace-nowrap">ခဏသိမ်းထားသောဘောင်ချာ:</span>
+            {heldBills.map((b) => (
+              <button
+                key={b.id}
+                onClick={() => handleResumeBill(b)}
+                className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1 whitespace-nowrap hover:bg-amber-200"
+              >
+                <PlayCircle className="w-3.5 h-3.5" /> {b.label} ({b.cart?.length || 0})
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Category Pills */}
         <div className="flex gap-2 overflow-x-auto pb-1">
@@ -432,9 +513,7 @@ export default function POSPage() {
               key={cat}
               onClick={() => setSelectedCat(cat)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                selectedCat === cat
-                  ? 'bg-navy-900 text-white shadow-sm'
-                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                selectedCat === cat ? 'bg-navy-900 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
               }`}
             >
               {cat === 'ALL' ? 'အားလုံး (All)' : cat}
@@ -445,32 +524,29 @@ export default function POSPage() {
         {/* Product Grid */}
         {filteredProducts.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500 text-sm">
-            ပစ္စည်း မတွေ့ပါ။ Inventory စာမျက်နှာတွင် Men's Fashion ပစ္စည်းများ အရင်ထည့်ပါ။
+            ပစ္စည်း မတွေ့ပါ။ Inventory စာမျက်နှာတွင် Men&apos;s Fashion ပစ္စည်းများ အရင်ထည့်ပါ။
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {filteredProducts.map((p) => (
               <div key={p.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col justify-between gap-3">
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-bold text-navy-900 text-sm leading-snug">{p.name}</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {p.brand || 'No Brand'} • {p.category} {p.fitStyle ? `• ${p.fitStyle}` : ''}
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-navy-900 text-sm leading-snug">{p.name}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {p.brand || 'No Brand'} • {p.category} {p.fitStyle ? `• ${p.fitStyle}` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="font-bold text-navy-900 text-sm">{formatMMK(p.retailPrice)}</p>
+                    {toInt(p.wholesalePrice) > 0 && (
+                      <p className="text-[10px] text-emerald-700 font-medium">
+                        လက်ကား ({p.wholesaleMinQty}+): {formatMMK(p.wholesalePrice)}
                       </p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-bold text-navy-900 text-sm">{formatMMK(p.retailPrice)}</p>
-                      {toInt(p.wholesalePrice) > 0 && (
-                        <p className="text-[10px] text-emerald-700 font-medium">
-                          လက်ကား ({p.wholesaleMinQty}+): {formatMMK(p.wholesalePrice)}
-                        </p>
-                      )}
-                    </div>
+                    )}
                   </div>
                 </div>
 
-                {/* Variant Quick-Add Buttons */}
                 <div className="flex flex-wrap gap-1.5">
                   {(p.variants || []).map((v) => {
                     const out = toInt(v.stockQty) <= 0;
@@ -503,24 +579,28 @@ export default function POSPage() {
 
       {/* Right: Cart & Billing */}
       <div className="lg:col-span-5 xl:col-span-4">
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4 lg:sticky lg:top-20">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3.5 lg:sticky lg:top-20">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <h2 className="font-bold text-navy-900 flex items-center gap-2">
+            <h2 className="font-bold text-navy-900 flex items-center gap-2 text-sm">
               <ShoppingBag className="w-5 h-5 text-navy-700" />
               အရောင်းစာရင်း ({cart.reduce((s, i) => s + i.qty, 0)} ထည်)
             </h2>
             {cart.length > 0 && (
-              <button onClick={() => setCart([])} className="text-xs text-red-600 font-semibold hover:underline">
-                ရှင်းမည်
-              </button>
+              <div className="flex items-center gap-2">
+                <button onClick={handleHoldBill} className="text-xs text-amber-700 font-semibold flex items-center gap-0.5 hover:underline">
+                  <PauseCircle className="w-3.5 h-3.5" /> ခဏသိမ်း
+                </button>
+                <button onClick={() => setCart([])} className="text-xs text-red-600 font-semibold hover:underline">
+                  ရှင်းမည်
+                </button>
+              </div>
             )}
           </div>
 
-          {/* VIP Customer quick input */}
           <div className="bg-sand-50 border border-sand-200 rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-navy-800 flex items-center gap-1">
-                <User className="w-3.5 h-3.5" /> ဖောက်သည် / VIP မှတ်တမ်း (Optional)
+                <User className="w-3.5 h-3.5" /> ဖောက်သည် / VIP (Optional)
               </span>
               {matchedCustomer && (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200 text-amber-900">
@@ -529,26 +609,15 @@ export default function POSPage() {
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                placeholder="ဖုန်းနံပါတ် 09..."
-                className="px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded-lg"
-              />
-              <input
-                value={matchedCustomer ? matchedCustomer.name : customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="ဖောက်သည်အမည်"
-                className="px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded-lg"
-              />
+              <input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="ဖုန်းနံပါတ် 09..." className="px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded-lg" />
+              <input value={matchedCustomer ? matchedCustomer.name : customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="ဖောက်သည်အမည်" className="px-2.5 py-1.5 text-sm bg-white border border-slate-200 rounded-lg" />
             </div>
           </div>
 
-          {/* Cart Items */}
-          <div className="max-h-[300px] overflow-y-auto space-y-2.5 pr-1">
+          <div className="max-h-[280px] overflow-y-auto space-y-2 pr-1">
             {cart.length === 0 ? (
               <p className="text-center text-xs text-slate-400 py-8">
-                ဘယ်ဘက်မှ အဝတ်အထည် Size/Color ကို နှိပ်၍ ထည့်ပါ။
+                အဝတ်အထည် Size/Color ကို နှိပ်၍ သို့မဟုတ် Barcode Scan ဖတ်၍ ထည့်ပါ။
               </p>
             ) : (
               cart.map((item, idx) => (
@@ -558,43 +627,22 @@ export default function POSPage() {
                       <p className="text-xs font-bold text-navy-900">{item.name}</p>
                       <p className="text-[11px] text-slate-500">
                         {item.size} / {item.color} • {formatMMK(item.unitPrice)}
-                        {item.priceTier === 'wholesale' && (
-                          <span className="ml-1 text-emerald-700 font-semibold">[လက်ကား]</span>
-                        )}
+                        {item.priceTier === 'wholesale' && <span className="ml-1 text-emerald-700 font-semibold">[လက်ကား]</span>}
                       </p>
                     </div>
                     <button onClick={() => updateCartQty(idx, -item.qty)} className="text-slate-400 hover:text-red-600">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
-
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => updateCartQty(idx, -1)}
-                        className="w-7 h-7 rounded-lg bg-white border border-slate-300 flex items-center justify-center"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
+                      <button onClick={() => updateCartQty(idx, -1)} className="w-7 h-7 rounded-lg bg-white border border-slate-300 flex items-center justify-center"><Minus className="w-3.5 h-3.5" /></button>
                       <span className="w-7 text-center text-sm font-bold">{item.qty}</span>
-                      <button
-                        onClick={() => updateCartQty(idx, 1)}
-                        className="w-7 h-7 rounded-lg bg-white border border-slate-300 flex items-center justify-center"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
+                      <button onClick={() => updateCartQty(idx, 1)} className="w-7 h-7 rounded-lg bg-white border border-slate-300 flex items-center justify-center"><Plus className="w-3.5 h-3.5" /></button>
                     </div>
-
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] text-slate-500">Disc:</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={item.itemDiscount || ''}
-                        onChange={(e) => updateItemDiscount(idx, e.target.value)}
-                        placeholder="0"
-                        className="w-20 px-2 py-1 text-right text-xs bg-white border border-slate-300 rounded-lg"
-                      />
+                      <input type="number" min={0} value={item.itemDiscount || ''} onChange={(e) => updateItemDiscount(idx, e.target.value)} placeholder="0" className="w-20 px-2 py-1 text-right text-xs bg-white border border-slate-300 rounded-lg" />
                     </div>
                   </div>
                 </div>
@@ -602,22 +650,13 @@ export default function POSPage() {
             )}
           </div>
 
-          {/* Outfit / Bundle Discount */}
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <label className="text-xs font-semibold text-slate-600 flex items-center gap-1">
               <Tag className="w-3.5 h-3.5 text-amber-600" /> Outfit/Bundle လျှော့ဈေး
             </label>
-            <input
-              type="number"
-              min={0}
-              value={bundleDiscount || ''}
-              onChange={(e) => setBundleDiscount(e.target.value)}
-              placeholder="0 Ks"
-              className="w-28 px-2.5 py-1.5 text-right text-sm border border-slate-300 rounded-lg"
-            />
+            <input type="number" min={0} value={bundleDiscount || ''} onChange={(e) => setBundleDiscount(e.target.value)} placeholder="0 Ks" className="w-28 px-2.5 py-1.5 text-right text-sm border border-slate-300 rounded-lg" />
           </div>
 
-          {/* Totals */}
           <div className="space-y-1.5 bg-navy-950 text-white rounded-2xl p-4">
             <div className="flex justify-between text-xs text-slate-300">
               <span>Subtotal</span>
@@ -635,44 +674,30 @@ export default function POSPage() {
             </div>
           </div>
 
-          <button
-            disabled={cart.length === 0}
-            onClick={openCheckout}
-            className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-bold text-sm hover:bg-emerald-700 disabled:opacity-40 shadow-sm"
-          >
+          <button disabled={cart.length === 0} onClick={openCheckout} className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-bold text-sm hover:bg-emerald-700 disabled:opacity-40 shadow-sm">
             ငွေရှင်းမည် (Checkout)
           </button>
         </div>
       </div>
 
-      {/* Checkout Modal with Split Payment */}
+      {/* Checkout Modal */}
       {checkoutOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-navy-900">ငွေပေးချေမှု အတည်ပြုရန်</h3>
-              <button onClick={() => setCheckoutOpen(false)} className="p-1 text-slate-400">
-                <X className="w-5 h-5" />
-              </button>
+              <button onClick={() => setCheckoutOpen(false)} className="p-1 text-slate-400"><X className="w-5 h-5" /></button>
             </div>
-
             <div className="bg-navy-50 rounded-xl p-3 text-center">
               <p className="text-xs text-navy-600">စုစုပေါင်း ကျသင့်ငွေ</p>
               <p className="text-2xl font-extrabold text-navy-900">{formatMMK(totals.grandTotal)}</p>
             </div>
-
             <form onSubmit={handleConfirmSale} className="space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">ငွေပေးချေနည်း (၁)</label>
-                  <select
-                    value={pay1Method}
-                    onChange={(e) => setPay1Method(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m.id} value={m.id}>{m.label}</option>
-                    ))}
+                  <select value={pay1Method} onChange={(e) => setPay1Method(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
+                    {PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                   </select>
                 </div>
                 <div>
@@ -683,10 +708,7 @@ export default function POSPage() {
                     value={pay1Amount}
                     onChange={(e) => {
                       setPay1Amount(e.target.value);
-                      if (useSplit) {
-                        const rem = Math.max(0, totals.grandTotal - toInt(e.target.value));
-                        setPay2Amount(String(rem));
-                      }
+                      if (useSplit) setPay2Amount(String(Math.max(0, totals.grandTotal - toInt(e.target.value))));
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold"
                   />
@@ -709,47 +731,26 @@ export default function POSPage() {
                       setPay2Amount('');
                     }
                   }}
-                  className="rounded"
                 />
-                Split Payment (ငွေပေးချေမှု ၂ မျိုး ပေါင်းရှင်းမည် — ဥပမာ Cash + KPay)
+                Split Payment (Cash + KPay/Bank ၂ မျိုးပေါင်းရှင်းမည်)
               </label>
 
               {useSplit && (
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">ငွေပေးချေနည်း (၂)</label>
-                    <select
-                      value={pay2Method}
-                      onChange={(e) => setPay2Method(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
-                    >
-                      {PAYMENT_METHODS.map((m) => (
-                        <option key={m.id} value={m.id}>{m.label}</option>
-                      ))}
+                    <select value={pay2Method} onChange={(e) => setPay2Method(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
+                      {PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                     </select>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">ပမာဏ (Ks)</label>
-                    <input
-                      type="number"
-                      required
-                      value={pay2Amount}
-                      onChange={(e) => setPay2Amount(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold bg-white"
-                    />
+                    <input type="number" required value={pay2Amount} onChange={(e) => setPay2Amount(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold bg-white" />
                   </div>
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">KPay / Bank Ref No. (Optional)</label>
-                <input
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                  placeholder="နောက်ဆုံးဂဏန်း ၆ လုံး..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl"
-                />
-              </div>
+              <input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="KPay / Bank Ref No. (Optional)" className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
 
               {!useSplit && toInt(pay1Amount) > totals.grandTotal && (
                 <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex justify-between text-sm font-bold text-emerald-800">
@@ -758,11 +759,7 @@ export default function POSPage() {
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full py-3 rounded-xl bg-navy-900 text-white font-bold hover:bg-navy-800 disabled:opacity-50"
-              >
+              <button type="submit" disabled={submitting} className="w-full py-3 rounded-xl bg-navy-900 text-white font-bold hover:bg-navy-800 disabled:opacity-50">
                 {submitting ? 'သိမ်းဆည်းနေသည်...' : 'အရောင်း အတည်ပြုမည်'}
               </button>
             </form>
@@ -770,7 +767,7 @@ export default function POSPage() {
         </div>
       )}
 
-      {/* Receipt / Printing Success Modal */}
+      {/* Universal Printer & Voucher Modal */}
       {lastSale && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-4 text-center">
@@ -784,51 +781,31 @@ export default function POSPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                onClick={() => printThermalReceipt({ shop, sale: lastSale, paperWidth: 58, mode: 'rawbt' })}
-                className="py-2.5 px-3 rounded-xl bg-navy-900 text-white font-semibold flex items-center justify-center gap-1.5"
-              >
+              <button onClick={() => printThermalReceipt({ shop, sale: lastSale, paperWidth: 58, mode: 'rawbt' })} className="py-2.5 px-3 rounded-xl bg-navy-900 text-white font-semibold flex items-center justify-center gap-1.5">
                 <Printer className="w-4 h-4" /> 58mm (RawBT)
               </button>
-              <button
-                onClick={() => printThermalReceipt({ shop, sale: lastSale, paperWidth: 80, mode: 'browser' })}
-                className="py-2.5 px-3 rounded-xl bg-navy-700 text-white font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" /> Wi-Fi / 80mm
+              <button onClick={() => printThermalReceipt({ shop, sale: lastSale, paperWidth: 80, mode: 'rawbt' })} className="py-2.5 px-3 rounded-xl bg-navy-800 text-white font-semibold flex items-center justify-center gap-1.5">
+                <Printer className="w-4 h-4" /> 80mm (RawBT)
               </button>
-              <button
-                onClick={() =>
-                  printThermalReceipt({ shop, sale: lastSale, paperWidth: 58, mode: 'bluetooth' }).catch((e) =>
-                    alert(e.message)
-                  )
-                }
-                className="py-2.5 px-3 rounded-xl bg-slate-100 text-slate-800 font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" /> BLE Print
+              <button onClick={() => printThermalReceipt({ shop, sale: lastSale, paperWidth: 80, mode: 'browser' })} className="py-2.5 px-3 rounded-xl bg-slate-700 text-white font-semibold flex items-center justify-center gap-1.5">
+                <Printer className="w-4 h-4" /> Wi-Fi / AirPrint
               </button>
-              <button
-                onClick={() => shareOrDownloadDigitalSlip({ shop, sale: lastSale })}
-                className="py-2.5 px-3 rounded-xl bg-purple-600 text-white font-semibold flex items-center justify-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4" /> Digital Slip
+              <button onClick={() => printThermalReceipt({ shop, sale: lastSale, paperWidth: 58, mode: 'bluetooth' }).catch((e) => alert(e.message))} className="py-2.5 px-3 rounded-xl bg-slate-100 text-slate-800 font-semibold flex items-center justify-center gap-1.5">
+                <Printer className="w-4 h-4" /> Direct BLE
+              </button>
+              <button onClick={() => shareOrDownloadDigitalSlip({ shop, sale: lastSale })} className="col-span-2 py-2.5 px-3 rounded-xl bg-purple-600 text-white font-semibold flex items-center justify-center gap-1.5">
+                <Share2 className="w-4 h-4" /> Viber / Messenger Digital Slip ပို့မည်
               </button>
             </div>
 
-            <button
-              onClick={() => setLastSale(null)}
-              className="w-full py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-sm"
-            >
+            <button onClick={() => setLastSale(null)} className="w-full py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-sm">
               နောက်တစ်ခု ဆက်ရောင်းမည်
             </button>
           </div>
         </div>
       )}
 
-      <BarcodeScannerModal
-        open={scannerOpen}
-        onScan={handleBarcodeScanned}
-        onClose={() => setScannerOpen(false)}
-      />
+      <BarcodeScannerModal open={scannerOpen} onScan={handleBarcodeScanned} onClose={() => setScannerOpen(false)} />
     </div>
   );
 }
