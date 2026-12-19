@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "633220286681-qk0qo6skilksaulqlgsnitjgd49juqp7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.simplemanfashion.pos",
+            "certificate_hash": "dc589f2eb44e2c8debb38eba8a9225fd2aa72d5b"
+          }
+        },
+        {
           "client_id": "633220286681-i5n46luar2a3sski4lpvq7ru3s7cidqg.apps.googleusercontent.com",
           "client_type": 3
         }
