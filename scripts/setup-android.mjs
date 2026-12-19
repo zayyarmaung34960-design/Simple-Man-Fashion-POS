@@ -32,7 +32,7 @@ if (!webClientId) {
 }
 console.log('Extracted Web Client ID cleanly.');
 
-// 2. Write default_web_client_id into android/app/src/main/res/values/strings.xml
+// 2. Write default_web_client_id into strings.xml
 const stringsPath = path.join(appDir, 'src', 'main', 'res', 'values', 'strings.xml');
 if (fs.existsSync(stringsPath)) {
   let stringsXml = fs.readFileSync(stringsPath, 'utf8');
@@ -151,7 +151,7 @@ const googleAuthPluginJava = [
   '        if (call == null) return;',
   '        Intent data = result.getData();',
   '        if (data == null) {',
-  '            call.reject("Google ဝင်ရောက်ခြင်းကို ပိတ်လိုက်ပါသည်။ (resultCode=" + result.getResultCode() + ")", "CANCELLED");',
+  '            call.reject("Google ဝင်ရောက်ခြင်းကို ပိတ်လိုက်ပါသည်။", "CANCELLED");',
   '            return;',
   '        }',
   '        Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);',
@@ -224,9 +224,9 @@ const mainActivityJava = [
 ].join('\n');
 
 fs.writeFileSync(path.join(javaDir, 'MainActivity.java'), mainActivityJava);
-console.log('Generated Main-UI-Thread-safe GoogleAuthPlugin.java and MainActivity.java');
+console.log('Generated GoogleAuthPlugin.java and MainActivity.java');
 
-// 5. Patch AndroidManifest.xml: adjustResize keyboard fix + Camera & Bluetooth permissions
+// 5. Patch AndroidManifest.xml: adjustResize keyboard fix + Camera, Bluetooth & Notifications
 const manifestPath = path.join(appDir, 'src', 'main', 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
@@ -246,6 +246,8 @@ if (fs.existsSync(manifestPath)) {
   const permissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.CAMERA" />',
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
